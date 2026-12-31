@@ -11,6 +11,7 @@ import { createFetchHandler } from "../server/src/app";
 import { migrate, type Db } from "../server/src/db";
 import { CATALOG_LITE } from "../server/src/catalog-lite";
 import { offersKeyDiagnostic, sanitizeApiKey, selectOffers } from "../server/src/offers";
+import { mergeCheckedOffers } from "../client/src/offers-display";
 
 // Tavily é o provedor principal: mesmo com a Brave configurada, quem
 // deve ser chamada é a Tavily. A chave vem com aspas e espaços, como às
@@ -46,7 +47,7 @@ function check(name: string, condition: boolean, extra?: unknown) {
 const realFetch = globalThis.fetch;
 let tavilyCalls: { headers: Record<string, string>; body: any }[] = [];
 let braveCalls = 0;
-let tavilyMode: "ok" | "unauthorized" | "network" | "empty" = "ok";
+let tavilyMode: "ok" | "unauthorized" | "network" | "empty" | "kaiak" = "ok";
 
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
@@ -70,6 +71,36 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   }
   const domains: string[] = body.include_domains ?? [];
   const results: any[] = [];
+  if (tavilyMode === "kaiak") {
+    // Cenário do bug real (Natura Kaiak): Magalu e Amazon têm produto,
+    // Mercado Livre só devolve listagem. Título com NUL incluído: não
+    // pode derrubar a gravação depois do log de ofertas selecionadas.
+    if (domains.includes("magazineluiza.com.br")) {
+      results.push({
+        title: "Perfume Kaiak Natura Masculino 100ml\u0000 - Magalu",
+        url: "https://www.magazineluiza.com.br/perfume-kaiak-natura/p/987654321/pf/perf/",
+        content: "R$ 139,90 no Pix.",
+        score: 0.9,
+      });
+    }
+    if (domains.includes("mercadolivre.com.br")) {
+      results.push({
+        title: "Perfume Kaiak Natura",
+        url: "https://lista.mercadolivre.com.br/perfume-kaiak-natura",
+        content: "R$ 129,90",
+        score: 0.85,
+      });
+    }
+    if (domains.includes("amazon.com.br")) {
+      results.push({
+        title: "Perfume Kaiak Natura Masculino 100ml",
+        url: "https://www.amazon.com.br/Perfume-Kaiak-Natura/dp/B0KAIK1234",
+        content: "Por R$ 149,90 em até 3x.",
+        score: 0.9,
+      });
+    }
+    return Response.json({ query: body.query, results });
+  }
   if (tavilyMode === "empty") {
     // Busca funcionou, mas só vieram listagens/buscas das lojas: nada
     // pode virar oferta, e o diagnóstico deve registrar os rejeitados.
@@ -454,6 +485,78 @@ const emptyStored = await db.query<{ n: number }>(
   [CATALOG_LITE[3]!.id],
 );
 check("busca vazia: verificação registrada no banco", emptyStored[0]?.n === 1, emptyStored);
+
+// 5) Bug real do Kaiak: ofertas selecionadas/gravadas não apareciam na
+// aba, que seguia com links de busca e "ainda não verificamos". Sequência
+// igual à da UI: detalhe antes, verificar, mesclar o resultado na tela
+// (sem depender do refetch) e reabrir a ficha.
+tavilyMode = "kaiak";
+tavilyCalls = [];
+const kaiak = CATALOG_LITE.find((p) => p.id === "natura-kaiak")!;
+const kaiakBefore = await action("perfumeDetail", { perfumeId: kaiak.id });
+check(
+  "kaiak antes: links de busca e nenhuma verificação registrada",
+  kaiakBefore.result?.offersCheckedAt === null &&
+    kaiakBefore.result?.offers?.length === 3 &&
+    kaiakBefore.result.offers.every((o: any) => o.verified === false),
+  kaiakBefore.result,
+);
+const kaiakCheck = await action("checkOffers", { perfumeId: kaiak.id });
+check(
+  "kaiak verificar: 2 ofertas verificadas (Magalu e Amazon), ML sem oferta",
+  kaiakCheck.result?.verified === true &&
+    kaiakCheck.result?.offers?.length === 2 &&
+    kaiakCheck.result.offers.every((o: any) => o.verified === true && o.price !== null) &&
+    !kaiakCheck.result.offers.some((o: any) => o.store === "Mercado Livre"),
+  kaiakCheck.result,
+);
+const kaiakShown = mergeCheckedOffers(kaiakBefore.result.offers, kaiakCheck.result);
+check(
+  "kaiak na tela sem refetch: ofertas com preço/data + link de busca no ML",
+  kaiakShown !== null &&
+    kaiakShown.length === 3 &&
+    kaiakShown.find((o) => o.store === "Magalu")?.verified === true &&
+    kaiakShown.find((o) => o.store === "Magalu")?.price === 139.9 &&
+    kaiakShown.find((o) => o.store === "Amazon")?.verified === true &&
+    kaiakShown.find((o) => o.store === "Amazon")?.price === 149.9 &&
+    kaiakShown.find((o) => o.store === "Mercado Livre")?.verified === false &&
+    kaiakShown.every((o) => !o.title.includes("\u0000")),
+  kaiakShown,
+);
+const kaiakAfter = await action("perfumeDetail", { perfumeId: kaiak.id });
+check(
+  "kaiak reabrir a ficha: ofertas gravadas aparecem, ML vira link de busca, data presente",
+  kaiakAfter.result?.offersCheckedAt !== null &&
+    kaiakAfter.result?.offers?.length === 3 &&
+    kaiakAfter.result.offers.find((o: any) => o.store === "Magalu")?.verified === true &&
+    kaiakAfter.result.offers.find((o: any) => o.store === "Magalu")?.price === 139.9 &&
+    kaiakAfter.result.offers.find((o: any) => o.store === "Amazon")?.verified === true &&
+    kaiakAfter.result.offers.find((o: any) => o.store === "Mercado Livre")?.verified === false,
+  kaiakAfter.result,
+);
+check(
+  "mescla: verificação que não aconteceu (verified=false) não mexe na tela",
+  mergeCheckedOffers(kaiakBefore.result.offers, {
+    offers: kaiakBefore.result.offers,
+    checkedAt: new Date().toISOString(),
+    cached: false,
+    verified: false,
+  }) === null,
+);
+const kaiakEmptyShown = mergeCheckedOffers(kaiakAfter.result.offers, {
+  offers: [],
+  checkedAt: new Date().toISOString(),
+  cached: false,
+  verified: true,
+});
+check(
+  "mescla: verificação vazia remove ofertas antigas e mantém links de busca",
+  kaiakEmptyShown !== null &&
+    kaiakEmptyShown.length === 1 &&
+    kaiakEmptyShown[0]?.store === "Mercado Livre" &&
+    kaiakEmptyShown.every((o) => o.verified === false),
+  kaiakEmptyShown,
+);
 
 server.stop(true);
 console.log(`\n${passed} verificações aprovadas (Tavily mockada, sem rede externa).`);
