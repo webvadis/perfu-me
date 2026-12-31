@@ -1,0 +1,8 @@
+{
+  "description": "Um app com 1.500 perfumes compráveis no Brasil, com catálogo pesquisável, contas de usuário, avaliações, comentários e uma página para cada perfume.",
+  "entry": "client/dist/index.html",
+  "name": "perfu.me",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "site-de-perfumes-app"
+}

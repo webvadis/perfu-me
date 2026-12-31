@@ -1,0 +1,25 @@
+# dependências e builds
+node_modules/
+client/dist/
+server/dist/
+.space-build/
+.space-build-cloudflare/
+.space-build-cvm/
+audits/
+
+# dados locais — nunca versionar
+app.db
+app.db-shm
+app.db-wal
+*.db
+*.sqlite
+blobs/
+
+# segredos e ambiente
+.env
+.env.*
+!.env.example
+
+# sistema/editor
+.DS_Store
+*.log
