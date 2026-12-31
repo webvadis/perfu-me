@@ -11,6 +11,7 @@ import { createFetchHandler } from "../server/src/app";
 import { migrate, type Db } from "../server/src/db";
 import { CATALOG_LITE } from "../server/src/catalog-lite";
 import {
+  displayTitle,
   offerSearchQueries,
   offersKeyDiagnostic,
   priceFromSnippet,
@@ -977,6 +978,38 @@ check(
     kaiakEmptyShown[0]?.store === "Mercado Livre" &&
     kaiakEmptyShown.every((o) => o.verified === false),
   kaiakEmptyShown,
+);
+
+// Título de oferta como URL (relato real, 31/12/2026): título vazio ou
+// igual à URL vira título legível do slug; título normal é preservado.
+const essence = { id: "natura-homem-essence", name: "Homem Essence", brand: "Natura" };
+const essenceUrl =
+  "https://www.mercadolivre.com.br/natura-homem-essence-deo-parfum-100-ml/p/MLB23888860";
+check(
+  "título igual à URL vira título legível do slug",
+  displayTitle(essence, "Mercado Livre", { title: essenceUrl, url: essenceUrl }) ===
+    "Natura Homem Essence Deo Parfum 100 ml",
+);
+check(
+  "título vazio ou sem letras também deriva do slug",
+  displayTitle(essence, "Mercado Livre", { title: "", url: essenceUrl }) ===
+    "Natura Homem Essence Deo Parfum 100 ml" &&
+    displayTitle(essence, "Mercado Livre", { title: "12345", url: essenceUrl }) ===
+      "Natura Homem Essence Deo Parfum 100 ml",
+);
+check(
+  "título normal é preservado como veio",
+  displayTitle(essence, "Mercado Livre", {
+    title: "Natura Homem Essence Deo Parfum 100ml | Frete grátis",
+    url: essenceUrl,
+  }) === "Natura Homem Essence Deo Parfum 100ml | Frete grátis",
+);
+check(
+  "slug sem ajuda cai para marca + nome + loja",
+  displayTitle(essence, "Amazon", {
+    title: "",
+    url: "https://www.amazon.com.br/dp/B012345678",
+  }) === "Natura Homem Essence na Amazon",
 );
 
 server.stop(true);
