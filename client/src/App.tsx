@@ -1315,6 +1315,11 @@ function Comments({
 
 function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detail; onChanged: () => void }) {
   const [error, setError] = useState("");
+  // Verificação já rodou mas nenhuma oferta confiável foi extraída: os
+  // cartões são links de busca e o texto precisa dizer isso, sem fingir
+  // que nunca verificamos.
+  const checkedWithoutOffers =
+    data.offersVerified && !!data.offersCheckedAt && !data.offers.some((o) => o.verified);
   const check = useMutation({
     mutationFn: () => api.checkOffers({ perfumeId: p.id }),
     onSuccess: () => { setError(""); onChanged(); },
@@ -1338,9 +1343,11 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
       <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
         Faixa de referência: {priceLabel(p)}.
         {data.offersVerified
-          ? data.offersCheckedAt
-            ? ` Última verificação nas lojas: ${fmtDate(data.offersCheckedAt)}.`
-            : " Ainda não verificamos as lojas para este perfume."
+          ? checkedWithoutOffers
+            ? ` Buscamos nas lojas em ${fmtDate(data.offersCheckedAt!)} e não encontramos página de produto confiável para este perfume: os cartões abaixo são links de busca, sem preço conferido.`
+            : data.offersCheckedAt
+              ? ` Última verificação nas lojas: ${fmtDate(data.offersCheckedAt)}.`
+              : " Ainda não verificamos as lojas para este perfume."
           : " A verificação automática de preços não está ativa nesta cópia do site: os cartões abaixo são links de busca nas lojas, sem preço conferido."}
       </p>
       {error && <p role="alert" className="mt-2 text-sm font-semibold" style={{ color: "var(--accent)" }}>{error}</p>}
@@ -1352,6 +1359,11 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
       {check.data && !check.data.verified && (
         <p role="status" className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
           Não foi possível verificar as lojas agora: use os links de busca abaixo para conferir preço e disponibilidade.
+        </p>
+      )}
+      {check.data?.verified && check.data.offers.length === 0 && (
+        <p role="status" className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
+          Buscamos nas lojas agora e não encontramos página de produto confiável para este perfume: use os links de busca abaixo para conferir preço e disponibilidade.
         </p>
       )}
 
