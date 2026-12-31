@@ -2,18 +2,14 @@
 node_modules/
 client/dist/
 server/dist/
-.space-build/
-.space-build-cloudflare/
-.space-build-cvm/
-audits/
+.bun-cache/
+.tsbuildinfo*
+client/.tsbuildinfo*
+server/.tsbuildinfo*
 
 # dados locais — nunca versionar
-app.db
-app.db-shm
-app.db-wal
 *.db
 *.sqlite
-blobs/
 
 # segredos e ambiente
 .env

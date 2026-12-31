@@ -1,0 +1,25 @@
+# Blueprint do Render para o perfu.me standalone.
+# No painel do Render: New > Blueprint, conecte o repositório
+# webvadis/perfu-me e preencha as variáveis marcadas com sync: false.
+services:
+  - type: web
+    name: perfu-me
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      # Obrigatória: connection string do Postgres (ex.: Supabase,
+      # pooler em modo transaction, porta 6543).
+      - key: DATABASE_URL
+        sync: false
+      # Opcional: chave da Brave Search API para verificação real de
+      # ofertas. Sem ela, a aba Onde comprar mostra links de busca
+      # marcados como não verificados.
+      - key: BRAVE_SEARCH_API_KEY
+        sync: false
+      # Opcional: segredo exigido no header x-cron-secret para disparar
+      # a atualização em lote de ofertas (POST /api/refreshOffersBatch).
+      - key: CRON_SECRET
+        sync: false
