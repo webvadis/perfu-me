@@ -13,6 +13,7 @@ import { CATALOG_LITE } from "../server/src/catalog-lite";
 import {
   offerSearchQueries,
   offersKeyDiagnostic,
+  priceFromSnippet,
   sanitizeApiKey,
   selectOffers,
 } from "../server/src/offers";
@@ -568,6 +569,63 @@ check(
   yaraAccepted.offers.length === 3 &&
     yaraAccepted.offers.every((o) => o.verified && o.price !== null),
   yaraAccepted.offers,
+);
+
+// Extração de preço conservadora (relato real 31/12/2026: site mostrou
+// R$ 84,90 num produto de R$ 129,90 — a regex antiga pegava o primeiro
+// "R$" do trecho). Preço errado é pior que nenhum preço.
+const priceCases: [string, string, number | null][] = [
+  ["preço único claro mantém", "Perfume Malbec 100ml R$ 129,90", 129.9],
+  ["parcela antes do preço cheio é ignorada", "em até 3x de R$ 43,30 sem juros ou R$ 129,90 à vista", 129.9],
+  ["preço cheio com parcela depois mantém o cheio", "Por R$ 129,90 em até 3x de R$ 43,30 sem juros", 129.9],
+  ["só parcela não vira preço", "3x de R$ 43,30 sem juros", null],
+  ["de/por exibe o por", "De R$ 129,90 por R$ 84,90", 84.9],
+  ["Pix com preço cheio no cartão exibe o cheio", "R$ 84,90 no Pix ou R$ 129,90 no cartão", 129.9],
+  ["Pix antes, cheio depois, exibe o cheio", "No Pix por R$ 84,90 ou R$ 129,90 em até 3x", 129.9],
+  ["de/por no Pix com cheio no cartão exibe o cheio", "De R$ 149,90 por R$ 84,90 no Pix ou R$ 129,90 no cartão", 129.9],
+  ["Pix sozinho continua valendo", "R$ 84,90 no Pix", 84.9],
+  ["frete depois do preço é ignorado", "R$ 129,90 + frete de R$ 19,90", 129.9],
+  ["frete antes do preço é ignorado", "Frete R$ 19,90. Perfume 100ml por R$ 129,90", 129.9],
+  ["cashback não vira preço nem contamina", "R$ 129,90 com R$ 10,00 de cashback", 129.9],
+  ["dois preços distintos sem contexto: null", "Perfume 100ml R$ 84,90. Veja também R$ 129,90", null],
+  ["preço forte com outro valor sem explicação: null", "Por R$ 84,90. Outro produto R$ 129,90", null],
+  ["a partir de não vira preço", "A partir de R$ 84,90", null],
+  ["frasco menor com volume maior citado: null", "Perfume Malbec 100ml. Versão 30ml por R$ 84,90", null],
+  ["dois volumes com preço: vale o maior", "30ml R$ 84,90 | 100ml R$ 129,90", 129.9],
+  ["refil não vira preço da ficha", "Refil 100ml por R$ 84,90", null],
+  ["preço repetido igual mantém", "R$ 129,90. Compre por R$ 129,90", 129.9],
+  ["sem valor no trecho: null", "Frete grátis para todo o Brasil", null],
+];
+for (const [name, snippet, expected] of priceCases) {
+  check(`preço: ${name}`, priceFromSnippet(snippet) === expected, {
+    snippet,
+    got: priceFromSnippet(snippet),
+    expected,
+  });
+}
+// E na seleção: oferta com trecho ambíguo entra sem preço, não com chute.
+const ambiguousPrice = selectOffers(
+  malbec,
+  [
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-malbec-o-boticario/p/123456789/pf/perf/",
+      snippet: "R$ 84,90 no Pix ou R$ 129,90 no cartão em até 3x de R$ 43,30",
+    },
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://www.amazon.com.br/Malbec-Colonia/dp/B0MALBEC01",
+      snippet: "R$ 84,90. Veja também R$ 129,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "preço na seleção: Pix+cheio exibe cheio; ambíguo entra sem preço",
+  ambiguousPrice.offers.length === 2 &&
+    ambiguousPrice.offers.find((o) => o.store === "Magalu")?.price === 129.9 &&
+    ambiguousPrice.offers.find((o) => o.store === "Amazon")?.price === null,
+  ambiguousPrice.offers,
 );
 
 // Formato das consultas: nome e marca entre aspas, termos de
