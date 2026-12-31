@@ -125,6 +125,64 @@ interface Relevance {
   relevant: boolean;
 }
 
+// --- Produto errado da mesma linha --------------------------------------
+// Nome certo não basta: as linhas de perfume vendem shower gel, sabonete,
+// pós-barba etc. com o mesmo nome. Caso real (31/12/2026): reverificando
+// o Natura Homem Essence, o Mercado Livre casou com "Natura Homem
+// Essence Showergel Cabelo Barba Rosto Corpo 100g" a R$ 31,90 — não é o
+// perfume. Título/URL que indique outro tipo de produto é rejeitado,
+// mesmo com o nome inteiro presente.
+//
+// Decisões de borda:
+// - "Desodorante colônia" É perfume no Brasil (ex.: Malbec Desodorante
+//   Colônia) e continua aceito. "Desodorante" só é rejeitado quando vem
+//   com aerossol/antitranspirante/roll-on/creme, ou sem colônia/perfume
+//   no título/URL (aí é desodorante corporal, não frasco).
+// - Kit/coffret/combo só é rejeitado quando o título indica outro item
+//   junto ("kit perfume + sabonete", "coffret com hidratante"): o preço
+//   não é o do frasco. "Kit" ambíguo sozinho ("Kit Perfume X 100ml",
+//   comum para embalagem presenteável do frasco só) continua aceito,
+//   porque rejeitar perderia oferta legítima sem evidência de outro item.
+const WRONG_PRODUCT_PATTERNS: RegExp[] = [
+  /\bshower\s?gel\b/,
+  /\bgel de banho\b/,
+  /\bsabonete\b/,
+  /\bshampoo\b/,
+  /\bxampu\b/,
+  /\bcondicionador\b/,
+  /\bpos[-\s]?barba\b/,
+  /\baftershave\b/,
+  /\bbalm\b/,
+  /\bcreme de barbear\b/,
+  /\bespuma de barbear\b/,
+  /\b(?:creme|locao|hidratante|oleo|leite) corporal\b/,
+  /\bbody splash\b/,
+  /\bsplash corporal\b/,
+  /\bvela\b/,
+  /\bdifusor\b/,
+  /\brefil de ambiente\b/,
+  /\baromatizador de ambiente\b/,
+];
+
+const KIT_OTHER_ITEM =
+  /\b(?:sabonete|shower\s?gel|gel de banho|shampoo|xampu|condicionador|pos[-\s]?barba|aftershave|balm|hidratante|locao|creme|desodorante|necessaire|toalha|vela|difusor)\b|\+/;
+
+function isWrongProductType(perfume: PerfumeLite, title: string, pathname: string): boolean {
+  const text = normalizeText(`${title} ${pathname.replace(/[/_-]+/g, " ")}`);
+  const nameText = normalizeText(perfume.name);
+  for (const pattern of WRONG_PRODUCT_PATTERNS) {
+    // Se o termo faz parte do nome do perfume, não é produto errado.
+    if (pattern.test(text) && !pattern.test(nameText)) return true;
+  }
+  if (/\bdesodorante\b/.test(text)) {
+    const sprayOrCream = /\b(?:aerossol|aerosol|antitranspirante|roll[-\s]?on|creme)\b/.test(text);
+    const isFragrance = /\b(?:colonia|perfume|parfum|eau)\b/.test(text);
+    if (sprayOrCream || !isFragrance) return true;
+  }
+  if (/\b(?:kit|coffret|combo)\b/.test(text) && KIT_OTHER_ITEM.test(text)) return true;
+  return false;
+}
+
 function relevanceOf(perfume: PerfumeLite, title: string, pathname: string): Relevance {
   const haystackText = `${title} ${pathname.replace(/[/_-]+/g, " ")}`;
   const haystack = new Set(tokensOf(haystackText));
@@ -181,6 +239,9 @@ function relevanceOf(perfume: PerfumeLite, title: string, pathname: string): Rel
       rawTokens.every((token) => rawHaystack.has(token)) &&
       brandHits > 0;
   }
+  // Outro produto da linha (shower gel, sabonete, aerossol...) nunca é
+  // oferta do perfume, mesmo com o nome certo no título.
+  if (relevant && isWrongProductType(perfume, title, pathname)) relevant = false;
   return { nameHits, brandHits, score: nameHits * 3 + brandHits, relevant };
 }
 
