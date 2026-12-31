@@ -28,10 +28,12 @@ de nenhuma plataforma específica.
   (`client/src/assets/sprites/folha-00.jpg` a `folha-149.jpg`, 10
   frascos por folha em grade 5×2, na ordem do catálogo) para o pacote
   ficar com poucos arquivos
-- **Ofertas**: com `BRAVE_SEARCH_API_KEY` configurada, a verificação
-  busca de verdade nas três lojas (Brave Search API) e grava preço e
-  data; sem a chave, a aba mostra links de busca nas lojas marcados
-  como **não verificados**, sem inventar preço
+- **Ofertas**: com `TAVILY_API_KEY` configurada (provedor principal;
+  plano gratuito de 1.000 buscas/mês, sem cartão), a verificação busca
+  de verdade nas três lojas e grava preço e data. `BRAVE_SEARCH_API_KEY`
+  funciona como alternativa. Sem nenhuma chave — ou se a API de busca
+  falhar — a aba mostra links de busca nas lojas marcados como
+  **não verificados**, sem inventar preço
 
 ## Estrutura
 
@@ -50,11 +52,12 @@ server/
     index.ts          entrada: env, migrações, Bun.serve em 0.0.0.0:$PORT
     app.ts            rotas HTTP (/healthz, /api/*, estáticos + SPA)
     actions.ts        contas, votos, comentários, favoritos, ofertas
-    offers.ts         verificação de ofertas (Brave) e links de busca
+    offers.ts         verificação de ofertas (Tavily/Brave) e links de busca
     db.ts             Postgres (driver pg) + migrações idempotentes
     catalog-lite.ts   id/nome/marca p/ a verificação de ofertas
 drizzle/              DDL Postgres de referência
 tests/smoke.ts        teste ponta a ponta com Postgres embutido (PGlite)
+tests/offers-tavily.ts teste das ofertas via Tavily (fetch mockado)
 Dockerfile            imagem oven/bun para o Render
 render.yaml           Blueprint do Render (Web Service Docker, free)
 DATA-PLAN.md          origem dos dados e decisões do catálogo
@@ -68,7 +71,8 @@ Veja `.env.example`. Resumo:
 | --- | --- | --- |
 | `DATABASE_URL` | **sim** | Postgres (contas, sessões, votos, comentários, favoritos, ofertas). Sem ela o servidor não sobe, com erro claro no log |
 | `PORT` | não | Porta HTTP; o Render injeta. Padrão local: 3000 |
-| `BRAVE_SEARCH_API_KEY` | não | Verificação real de ofertas via [Brave Search API](https://brave.com/search/api/). Sem ela: links de busca não verificados |
+| `TAVILY_API_KEY` | não | Verificação real de ofertas via [Tavily](https://tavily.com) — provedor principal. Plano gratuito: 1.000 buscas/mês, sem cartão (~250 verificações de perfume/mês, a 4 buscas cada) |
+| `BRAVE_SEARCH_API_KEY` | não | Alternativa à Tavily via [Brave Search API](https://brave.com/search/api/); exige cartão, com crédito mensal de ~1.000 buscas. Sem nenhuma das duas: links de busca não verificados |
 | `CRON_SECRET` | não | Segredo exigido no header `x-cron-secret` para a atualização em lote de ofertas (`POST /api/refreshOffersBatch`). Sem segredo certo, a chamada é recusada |
 
 Senhas de usuário são hasheadas (PBKDF2, 100 mil iterações) e as
@@ -90,7 +94,8 @@ pela senha do banco. Essa é a sua `DATABASE_URL`.
    (branch `main`). O Render lê o `render.yaml`: Web Service Docker,
    plano free, health check em `/healthz`.
 3. Preencha as variáveis pedidas: `DATABASE_URL` (obrigatória) e,
-   se quiser, `BRAVE_SEARCH_API_KEY` e `CRON_SECRET` (gere um valor
+   se quiser, `TAVILY_API_KEY` (recomendada; gratuita, sem cartão),
+   `BRAVE_SEARCH_API_KEY` (alternativa) e `CRON_SECRET` (gere um valor
    longo e aleatório para este último).
 4. **Apply / Deploy**. O Render builda a imagem (instala dependências,
    builda cliente e servidor) e sobe o serviço; na primeira subida o
@@ -117,12 +122,14 @@ start `bun run start` (dentro da imagem Docker com Bun).
 - O banco **não** fica no Render: fica no Supabase (gratuito), então os
   dados sobrevivem a redeploys e ao sono do serviço. (O Postgres
   gratuito do próprio Render expira; por isso não é usado aqui.)
-- Sem `BRAVE_SEARCH_API_KEY`, não há verificação automática de preços:
-  a aba "Onde comprar" mostra links de busca marcados como não
-  verificados. Com a chave, o botão "Verificar agora" confere um
-  perfume por vez (cache de 1 hora) e um agendador externo pode chamar
-  `POST /api/refreshOffersBatch` com o header `x-cron-secret` para a
-  atualização em lote.
+- Sem `TAVILY_API_KEY` nem `BRAVE_SEARCH_API_KEY`, não há verificação
+  automática de preços: a aba "Onde comprar" mostra links de busca
+  marcados como não verificados (o mesmo acontece se a API de busca
+  falhar). Com uma chave, o botão "Verificar agora" confere um perfume
+  por vez (cache de 1 hora; 4 buscas por verificação — no plano
+  gratuito da Tavily, 1.000 buscas/mês cobrem ~250 verificações) e um
+  agendador externo pode chamar `POST /api/refreshOffersBatch` com o
+  header `x-cron-secret` para a atualização em lote.
 
 ## Rodar localmente
 
@@ -142,8 +149,10 @@ precisa de `bun run build:client` após mudanças na interface).
 Testes: `bun run build && bun run test:smoke` exercita a API de ponta a
 ponta (conta, login, favorito, voto, comentário, ofertas sem chave,
 lote sem segredo recusado) contra um Postgres embutido e descartável
-(PGlite) — não toca em nenhum banco real. `bun run typecheck` checa
-cliente e servidor.
+(PGlite) — não toca em nenhum banco real. `bun run test:offers` testa a
+verificação via Tavily com fetch mockado (oferta verificada com preço e
+queda para links não verificados em erro 401), sem chave real nem rede
+externa. `bun run typecheck` checa cliente e servidor.
 
 ## Dados e privacidade
 

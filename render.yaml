@@ -14,9 +14,14 @@ services:
       # pooler em modo transaction, porta 6543).
       - key: DATABASE_URL
         sync: false
-      # Opcional: chave da Brave Search API para verificação real de
-      # ofertas. Sem ela, a aba Onde comprar mostra links de busca
-      # marcados como não verificados.
+      # Opcional (recomendada): chave da Tavily para verificação real de
+      # ofertas — plano gratuito de 1.000 buscas/mês, sem cartão
+      # (https://tavily.com). É o provedor principal.
+      - key: TAVILY_API_KEY
+        sync: false
+      # Opcional: chave da Brave Search API, alternativa à Tavily (exige
+      # cartão, com crédito mensal). Sem nenhuma das duas, a aba Onde
+      # comprar mostra links de busca marcados como não verificados.
       - key: BRAVE_SEARCH_API_KEY
         sync: false
       # Opcional: segredo exigido no header x-cron-secret para disparar
