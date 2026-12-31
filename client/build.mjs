@@ -23,6 +23,12 @@ const result = await Bun.build({
     chunk: "assets/[name]-[hash].[ext]",
     asset: "assets/[name]-[hash].[ext]",
   },
+  // Sem publicPath, o Bun devolve o import de asset só com o nome do
+  // arquivo ("folha-00-<hash>.jpg"), sem a pasta: a foto do frasco vira
+  // url(folha-00-....jpg) na raiz e dá 404 (caixa em branco na ficha e
+  // no catálogo). Com "./", o import sai "./assets/folha-00-<hash>.jpg",
+  // que é onde o arquivo realmente fica em client/dist.
+  publicPath: "./",
   plugins: [tailwind],
 });
 
