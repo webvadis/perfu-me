@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { mergeCheckedOffers, type CheckOffersResult } from "./offers-display";
 import { brl } from "./format";
+import { parseRoute, pathForRoute, perfumePath, resolveSlug, type Route } from "./routes";
 import { CATS, PERFUMES, SPRITE_COLS, SPRITE_ROWS, type Category, type Perfume } from "./catalog";
 
 type Stats = ApiResponse<typeof api, "perfumeStats">["stats"][number];
@@ -14,7 +15,26 @@ type View =
   | { kind: "detail"; id: string }
   | { kind: "favorites" }
   | { kind: "compare" }
-  | { kind: "account" };
+  | { kind: "account" }
+  | { kind: "not-found"; path: string };
+
+const DEFAULT_TITLE = "perfu.me — descubra seu perfume";
+const PERFUME_IDS = PERFUMES.map((p) => p.id);
+
+// Converte a rota da URL na tela correspondente. Slug de perfume que
+// não existe (ou é ambíguo sem a marca) vira "não encontrado" honesto,
+// sem quebrar o app.
+function viewFromRoute(route: Route): View {
+  if (route.kind !== "detail") return route;
+  const id = resolveSlug(route.slug, PERFUME_IDS);
+  return id ? { kind: "detail", id } : { kind: "not-found", path: perfumePath(route.slug) };
+}
+function viewFromLocation(): View {
+  return viewFromRoute(parseRoute(window.location.pathname));
+}
+function pathForView(view: View): string {
+  return view.kind === "detail" ? perfumePath(view.id) : pathForRoute(view);
+}
 type Theme = "malbec" | "catppuccin" | "botanico" | "ambar";
 
 const THEMES: { id: Theme; label: string }[] = [
@@ -160,7 +180,10 @@ function Logo({
 
 export function App() {
   const queryClient = useQueryClient();
-  const [view, setView] = useState<View>({ kind: "catalog" });
+  // A tela inicial vem da URL: abrir /perfume/<slug> direto (link
+  // colado, recarregar, compartilhar) mostra a ficha daquele perfume.
+  const [view, setView] = useState<View>(viewFromLocation);
+  const catalogScroll = useRef(0);
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem("perfumes-theme");
     // Temas removidos: quem tinha Noturno (escuro) cai no Catppuccin;
@@ -215,9 +238,51 @@ export function App() {
     localStorage.setItem("perfumes-theme", theme);
   }, [theme]);
 
+  // URL canônica na chegada: apelido sem a marca, caixa alta ou barra
+  // no fim são reescritos para /perfume/<id> sem criar entrada nova no
+  // histórico (voltar continua levando para onde a pessoa estava).
+  useEffect(() => {
+    const canonical = pathForView(viewFromLocation());
+    if (canonical !== window.location.pathname && view.kind !== "not-found") {
+      window.history.replaceState(null, "", canonical);
+    }
+    // Só na montagem: depois disso quem manda na URL é o go/popstate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Voltar/avançar do navegador troca a tela conforme a URL, sem
+  // recarregar a página.
+  useEffect(() => {
+    const onPopState = () => {
+      const next = viewFromLocation();
+      setView(next);
+      window.scrollTo({ top: next.kind === "catalog" ? catalogScroll.current : 0 });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const selected = view.kind === "detail" ? PERFUMES.find((p) => p.id === view.id) : undefined;
+
+  // Título da aba: nome do perfume na ficha, padrão nas outras telas.
+  useEffect(() => {
+    document.title = selected
+      ? `${selected.name} — ${selected.brand} | perfu.me`
+      : view.kind === "not-found"
+        ? "Perfume não encontrado | perfu.me"
+        : DEFAULT_TITLE;
+  }, [selected, view.kind]);
+
   function go(next: View) {
+    if (view.kind === "catalog" && next.kind !== "catalog") {
+      catalogScroll.current = window.scrollY;
+    }
+    const path = pathForView(next);
+    if (path !== window.location.pathname) {
+      window.history.pushState(null, "", path);
+    }
     setView(next);
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: next.kind === "catalog" ? catalogScroll.current : 0 });
   }
   function saveSession(newToken: string) {
     localStorage.setItem("perfumes-token", newToken);
@@ -239,8 +304,6 @@ export function App() {
     }
     setFavorite.mutate({ perfumeId: id, favorite: !favoriteIds.has(id) });
   }
-
-  const selected = view.kind === "detail" ? PERFUMES.find((p) => p.id === view.id) : undefined;
 
   return (
     <div className="app" data-theme={theme}>
@@ -306,7 +369,9 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-12">
-        {view.kind === "catalog" && (
+        {/* O catálogo fica montado (escondido fora dele) para busca,
+            filtros e rolagem sobreviverem à ida à ficha e à volta. */}
+        <div hidden={view.kind !== "catalog"}>
           <Catalog
             statsById={statsById}
             compare={compare}
@@ -315,6 +380,23 @@ export function App() {
             onToggleFavorite={toggleFavorite}
             onOpen={(id) => go({ kind: "detail", id })}
           />
+        </div>
+        {view.kind === "not-found" && (
+          <section className="py-16 text-center">
+            <h1 className="serif text-3xl font-bold">Perfume não encontrado</h1>
+            <p className="mx-auto mt-2 max-w-md text-sm" style={{ color: "var(--dim)" }}>
+              O endereço <span className="font-semibold">{view.path}</span> não corresponde a
+              nenhum perfume do catálogo. Confira a grafia ou procure pelo nome na busca.
+            </p>
+            <button
+              type="button"
+              className="mt-5 rounded-full px-5 font-semibold"
+              style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+              onClick={() => go({ kind: "catalog" })}
+            >
+              Voltar ao catálogo
+            </button>
+          </section>
         )}
         {view.kind === "favorites" && (
           <Favorites
@@ -903,6 +985,27 @@ function PerfumeDetail({
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<DetailTab>("geral");
   const [notice, setNotice] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  async function copyLink() {
+    const url = `${window.location.origin}${perfumePath(p.id)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Sem permissão de clipboard (contexto antigo/inseguro): caminho
+      // clássico com campo temporário.
+      const field = document.createElement("textarea");
+      field.value = url;
+      field.style.position = "fixed";
+      field.style.opacity = "0";
+      document.body.appendChild(field);
+      field.select();
+      document.execCommand("copy");
+      field.remove();
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  }
 
   const detail = useQuery({
     queryKey: ["detail", p.id, token],
@@ -1013,6 +1116,19 @@ function PerfumeDetail({
               style={{ background: "var(--accent)", color: "var(--on-accent)" }}
             >
               Ver onde comprar
+            </button>
+            <button
+              type="button"
+              onClick={copyLink}
+              aria-label={`Copiar link de ${p.brand} ${p.name}`}
+              className="rounded-full px-4 font-semibold"
+              style={{
+                background: copied ? "var(--chip)" : "var(--surface)",
+                color: "var(--text)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              {copied ? "✓ Link copiado" : "Copiar link"}
             </button>
           </div>
           {notice && <p role="status" className="mt-3 text-sm font-semibold" style={{ color: "var(--accent)" }}>{notice}</p>}
