@@ -365,7 +365,7 @@ export function selectOffers(
       // Título/URL vêm da API de busca: caracteres de controle (em
       // especial NUL) fazem o Postgres recusar o INSERT depois do log
       // de "ofertas selecionadas", e a oferta some sem aparecer.
-      title: cleanText(best.result.title ?? `${perfume.brand} ${perfume.name}`),
+      title: displayTitle(perfume, store.label, best.result),
       price: best.price !== null && Number.isFinite(best.price) ? best.price : null,
       url: cleanText(best.result.url),
       checkedAt: now.toISOString(),
@@ -381,6 +381,69 @@ export function selectOffers(
       rejectedSample: rejected.slice(0, 8),
     },
   };
+}
+
+// Título exibido da oferta: o resultado da busca às vezes vem sem título
+// aproveitável e a interface mostrava a própria URL (relato real,
+// 31/12/2026: Mercado Livre do Natura Homem Essence). Título vazio,
+// igual à URL, com cara de URL ou sem letras vira título legível
+// derivado do slug do caminho; se o slug não ajudar, "<marca> <nome>
+// na <loja>". Título normal é preservado como veio.
+export function displayTitle(
+  perfume: PerfumeLite,
+  storeLabel: string,
+  result: SearchResult,
+): string {
+  const title = cleanText(result.title ?? "");
+  const url = cleanText(result.url ?? "");
+  const looksLikeUrl =
+    title === url || /^https?:\/\//i.test(title) || title.includes("://");
+  if (title && !looksLikeUrl && /[a-zà-ÿ]/i.test(title)) return title;
+
+  let pathname = "";
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = "";
+  }
+  const segments = pathname
+    .split("/")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .filter(Boolean);
+  // Segmento do slug: o mais longo com hífens e letras, fora códigos
+  // (MLB123, ASIN, numéricos) e palavras de rota.
+  const slug = segments
+    .filter(
+      (segment) =>
+        /[a-zà-ÿ]/i.test(segment) &&
+        segment.includes("-") &&
+        !/^(p|produto|produtos|dp|gp|item)$/i.test(segment),
+    )
+    .sort((a, b) => b.length - a.length)[0];
+  const words = (slug ?? "")
+    .split("-")
+    .filter(
+      (word) =>
+        word &&
+        !/^mlb\d+$/i.test(word) &&
+        !/^\d{6,}$/.test(word) &&
+        !(/^[a-z0-9]{10}$/i.test(word) && /\d/.test(word)),
+    )
+    .map((word) =>
+      /^(ml|oz|l)$/i.test(word)
+        ? word.toLowerCase()
+        : word.charAt(0).toUpperCase() + word.slice(1),
+    );
+  if (words.length >= 2 && words.some((word) => /[a-zà-ÿ]/i.test(word))) {
+    return words.join(" ");
+  }
+  return `${perfume.brand} ${perfume.name} na ${storeLabel}`;
 }
 
 function cleanText(text: string): string {
