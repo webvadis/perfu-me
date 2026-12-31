@@ -1,5 +1,5 @@
 # perfu.me standalone — imagem para o Render (Web Service Docker).
-FROM oven/bun:1.3
+FROM oven/bun:1.4.4
 
 WORKDIR /app
 
