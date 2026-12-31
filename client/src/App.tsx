@@ -1,15 +1,7 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { CATS, PERFUMES, SPRITE_COLS, SPRITE_ROWS, type Category, type Perfume } from "./catalog";
-import "./muse-shopping.js";
-
-setFailureNoticeText((_error, message) => `Algo deu errado: ${message}`);
-
-const FIELDS = actionFields<typeof Actions>();
 
 type Stats = ApiResponse<typeof api, "perfumeStats">["stats"][number];
 type Detail = ApiResponse<typeof api, "perfumeDetail">;
@@ -56,12 +48,6 @@ function PerfumePhoto({
       }}
     />
   );
-}
-
-declare global {
-  interface Window {
-    museShopping?: { bindProduct: (el: HTMLElement, product: Record<string, unknown>) => void };
-  }
 }
 
 function norm(s: string): string {
@@ -259,7 +245,7 @@ export function App() {
 
   return (
     <div className="app" data-theme={theme}>
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <div aria-hidden="true" style={{ height: "env(safe-area-inset-top)", background: "var(--bg)" }} />
       <header
         className="sticky top-0 z-40 border-b pt-safe"
         style={{ background: "var(--nav)", borderColor: "var(--border)", backdropFilter: "blur(10px)" }}
@@ -1269,7 +1255,7 @@ function Comments({
           </label>
           <textarea
             id="comment-body"
-            {...FIELDS.addComment.body}
+            name="body" required maxLength={1000}
             value={body}
             onChange={(e) => setBody(e.target.value)}
             rows={3}
@@ -1351,14 +1337,21 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
       </div>
       <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
         Faixa de referência: {priceLabel(p)}.
-        {data.offersCheckedAt
-          ? ` Última verificação nas lojas: ${fmtDate(data.offersCheckedAt)}.`
-          : " Ainda não verificamos as lojas para este perfume."}
+        {data.offersVerified
+          ? data.offersCheckedAt
+            ? ` Última verificação nas lojas: ${fmtDate(data.offersCheckedAt)}.`
+            : " Ainda não verificamos as lojas para este perfume."
+          : " A verificação automática de preços não está ativa nesta cópia do site: os cartões abaixo são links de busca nas lojas, sem preço conferido."}
       </p>
       {error && <p role="alert" className="mt-2 text-sm font-semibold" style={{ color: "var(--accent)" }}>{error}</p>}
       {check.data?.cached && (
         <p role="status" className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
           Verificação recente reaproveitada (de {fmtDate(check.data.checkedAt)}).
+        </p>
+      )}
+      {check.data && !check.data.verified && (
+        <p role="status" className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
+          Sem verificação automática por aqui: use os links de busca das lojas abaixo para conferir preço e disponibilidade.
         </p>
       )}
 
@@ -1372,9 +1365,11 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
                 <OfferLink perfume={p} offer={offer} />
               ) : (
                 <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
-                  {data.offersCheckedAt
-                    ? "Sem oferta encontrada na última verificação."
-                    : "Toque em “Verificar agora” para procurar."}
+                  {data.offersVerified
+                    ? data.offersCheckedAt
+                      ? "Sem oferta encontrada na última verificação."
+                      : "Toque em “Verificar agora” para procurar."
+                    : "Busca não verificada nesta cópia do site."}
                 </p>
               )}
             </div>
@@ -1403,27 +1398,15 @@ function OfferLink({ perfume: p, offer }: { perfume: Perfume; offer: Offer }) {
         href={offer.url}
         target="_blank"
         rel="noopener noreferrer"
-        ref={(el) => {
-          if (el && window.museShopping) {
-            window.museShopping.bindProduct(el, {
-              type: "browser",
-              citation_id: `offer-${p.id}-${offer.store}`,
-              url: offer.url,
-              name: offer.title,
-              image_url: null,
-              retailer_name: offer.store,
-              brand: p.brand,
-              ...(offer.price != null ? { price: brl(offer.price), currency: "BRL" } : {}),
-            });
-          }
-        }}
         className="mt-3 inline-flex min-h-10 items-center rounded-full px-4 font-semibold"
         style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-        aria-label={`Ver oferta de ${p.name} no ${offer.store}`}
+        aria-label={offer.verified ? `Ver oferta de ${p.name} no ${offer.store}` : `Buscar ${p.name} no ${offer.store} (link de busca, não verificado)`}
       >
-        Ver no {offer.store}
+        {offer.verified ? `Ver no ${offer.store}` : `Buscar no ${offer.store}`}
       </a>
-      <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>Conferido em {fmtDate(offer.checkedAt)}</p>
+      <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>
+        {offer.verified ? `Conferido em ${fmtDate(offer.checkedAt)}` : "Link de busca — preço não verificado"}
+      </p>
     </div>
   );
 }
@@ -1624,7 +1607,7 @@ function Account({
             <label htmlFor="auth-name" className="mb-1 block text-sm font-semibold">Nome</label>
             <input
               id="auth-name"
-              {...FIELDS.register.name}
+              name="name" required minLength={2} maxLength={60}
               value={name}
               onChange={(e) => setName(e.target.value)}
               autoComplete="name"
@@ -1638,7 +1621,7 @@ function Account({
           <label htmlFor="auth-email" className="mb-1 block text-sm font-semibold">E-mail</label>
           <input
             id="auth-email"
-            {...FIELDS.login.email}
+            name="email" required maxLength={120}
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -1652,7 +1635,7 @@ function Account({
           <label htmlFor="auth-password" className="mb-1 block text-sm font-semibold">Senha</label>
           <input
             id="auth-password"
-            {...FIELDS.register.password}
+            name="password" required minLength={6} maxLength={100}
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

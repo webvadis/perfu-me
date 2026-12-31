@@ -1,20 +1,62 @@
-// Typed RPC client. Types come straight from `server/src/actions.ts` — no
-// codegen. `createActionClient` returns a proxy that POSTs `{action, args}`
-// to `./actions` and returns the typed response.
+// Cliente RPC tipado das ações do servidor.
 //
-// `import type { Actions }` is type-only by design: the client bundle never
-// pulls in any server runtime (bun:sqlite, file APIs, etc.). With
-// `verbatimModuleSyntax: true`, dropping `type` is a compile error.
+// Os tipos vêm direto de `server/src/actions.ts` (import só de tipos, nada
+// do servidor entra no bundle). Cada chamada vira POST /api/<ação> com os
+// argumentos em JSON; o servidor valida com zod e responde { result } ou
+// { error }.
 
+import type { z } from "zod";
 import type { Actions } from "../../server/src/actions";
-import { createActionClient } from "@hatch/space-sdk/client";
 
-export const api = createActionClient<typeof Actions>();
+// Aceita tanto o cliente (`typeof api`, funções) quanto o mapa de ações
+// do servidor (schemas zod).
+export type ApiRequest<Api, Name extends keyof Api> = Api[Name] extends (
+  args: infer Args,
+) => unknown
+  ? Args
+  : Api[Name] extends { request: infer R }
+    ? R extends z.ZodType
+      ? z.input<R>
+      : never
+    : never;
 
-// Re-exported for convenience so client code can do
-//
-//     import { api, type ApiResponse } from "./api";
-//     type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
-//
-// They are also available directly from "@hatch/space-sdk/client".
-export type { ApiRequest, ApiResponse } from "@hatch/space-sdk/client";
+export type ApiResponse<Api, Name extends keyof Api> = Api[Name] extends (
+  ...args: never[]
+) => Promise<infer Result>
+  ? Result
+  : Api[Name] extends { response: infer R }
+    ? R extends z.ZodType
+      ? z.output<R>
+      : never
+    : never;
+
+type ApiClient = {
+  [Name in keyof Actions]: (args: ApiRequest<Actions, Name>) => Promise<ApiResponse<Actions, Name>>;
+};
+
+async function call(name: string, args: unknown): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(args ?? {}),
+    });
+  } catch {
+    throw new Error("Sem conexão com o servidor. Confira sua internet e tente de novo.");
+  }
+  const data = (await response.json().catch(() => null)) as
+    | { result?: unknown; error?: string }
+    | null;
+  if (!response.ok || !data || "error" in data) {
+    throw new Error(data?.error ?? "Algo deu errado. Tente de novo em instantes.");
+  }
+  return data.result;
+}
+
+export const api = new Proxy({} as ApiClient, {
+  get(_target, prop) {
+    if (typeof prop !== "string") return undefined;
+    return (args: unknown) => call(prop, args);
+  },
+});
