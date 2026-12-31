@@ -171,6 +171,8 @@ const LISTING_SEGMENTS = new Set([
   "departamentos", "selecao", "vitrine", "loja", "lojas", "stores",
   "store", "b", "l", "ofertas", "promocoes", "mais-vendidos",
   "resultados", "listagem", "catalogo",
+  // Review/avaliação não é página de compra, nem do perfume certo.
+  "review", "reviews", "avaliacao", "avaliacoes",
 ]);
 
 function classifyPage(store: string, url: URL): PageKind | null {
@@ -400,8 +402,11 @@ async function tavilySearch(apiKey: string, { query, domains }: SearchQuery): Pr
     },
     body: JSON.stringify({
       query,
+      // basic = 1 crédito/busca (4 por verificação, ~250/mês no plano
+      // gratuito). max_results não muda o custo: 10 resultados dão mais
+      // chance de uma página de produto entre listagens/reviews.
       search_depth: "basic",
-      max_results: 5,
+      max_results: 10,
       include_domains: domains,
     }),
     signal: AbortSignal.timeout(15_000),
@@ -470,6 +475,27 @@ export function offersConfigured(): boolean {
   return offersProvider() !== null;
 }
 
+// Consultas desenhadas para página de PRODUTO do perfume exato: nome e
+// marca entre aspas (sem depender da ordem marca→nome do título da loja,
+// ex.: "Malbec" "O Boticário"), termos de produto/preço em português e,
+// na consulta por loja, o nome da loja além do include_domains. A versão
+// anterior ("perfume <marca> <nome> comprar preço Brasil") devolvia
+// listagens, buscas, reviews e outros perfumes da marca (caso real:
+// Lattafa Yara, 16 resultados únicos, 0 aceitos).
+export function offerSearchQueries(perfume: PerfumeLite): SearchQuery[] {
+  const name = perfume.name.trim();
+  const brand = perfume.brand.trim();
+  const exact = normalizeText(name).includes(normalizeText(brand))
+    ? `"${name}"`
+    : `"${name}" "${brand}"`;
+  const base = `${exact} perfume produto preço comprar`;
+  const allDomains = STORES.flatMap((store) => store.domains);
+  return [
+    { query: `${base} Magalu Mercado Livre Amazon`, domains: allDomains },
+    ...STORES.map((store) => ({ query: `${base} ${store.label}`, domains: store.domains })),
+  ];
+}
+
 // Busca ofertas reais, grava no banco (substituindo as anteriores do
 // perfume) e retorna o que foi encontrado. Lança erro se a chave não
 // estiver configurada — quem chama decide o fallback honesto.
@@ -478,12 +504,7 @@ export async function checkOffersFor(db: Db, perfume: PerfumeLite): Promise<Offe
   if (!provider) throw new Error("Nenhuma chave de busca configurada (TAVILY_API_KEY ou BRAVE_SEARCH_API_KEY)");
   const apiKey = providerApiKey(provider);
 
-  const base = `perfume ${perfume.brand} ${perfume.name} comprar preço Brasil`;
-  const allDomains = STORES.flatMap((store) => store.domains);
-  const queries: SearchQuery[] = [
-    { query: `${base} Magalu Mercado Livre Amazon`, domains: allDomains },
-    ...STORES.map((store) => ({ query: base, domains: store.domains })),
-  ];
+  const queries = offerSearchQueries(perfume);
   const merged: SearchResult[] = [];
   const seenUrls = new Set<string>();
   let failures = 0;
