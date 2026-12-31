@@ -170,7 +170,9 @@ async function storedOffers(db: Db, perfumeIdValue: string): Promise<Offer[]> {
   return rows.map((o) => ({
     store: o.store,
     title: o.title,
-    price: o.price,
+    // Preço não-finito gravado (NaN/Infinity) quebraria a validação da
+    // resposta e derrubaria a ficha inteira; vira null (sem preço).
+    price: o.price !== null && Number.isFinite(o.price) ? o.price : null,
     url: o.url,
     checkedAt: toIso(o.checked_at),
     verified: true,
@@ -330,9 +332,15 @@ export const Actions = {
           body: c.body,
           createdAt: toIso(c.created_at),
         })),
-        // Sem oferta verificada gravada, mostra links de busca marcados
-        // como não verificados (nunca preço inventado).
-        offers: offers.length ? offers : perfume ? searchLinksFor(perfume) : [],
+        // Mescla por loja: oferta verificada gravada onde houver; nas
+        // lojas sem oferta, link de busca marcado como não verificado
+        // (nunca preço inventado). Assim reabrir a ficha mostra o que
+        // está gravado sem esconder as demais lojas.
+        offers: perfume
+          ? searchLinksFor(perfume).map(
+              (link) => offers.find((o) => o.store === link.store) ?? link,
+            )
+          : offers,
         offersCheckedAt: check ? toIso(check.checked_at) : null,
         offersVerified: offersConfigured(),
       };

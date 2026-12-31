@@ -231,9 +231,12 @@ export function selectOffers(
     if (!best?.result.url) continue;
     offers.push({
       store: store.label,
-      title: best.result.title ?? `${perfume.brand} ${perfume.name}`,
-      price: best.price,
-      url: best.result.url,
+      // Título/URL vêm da API de busca: caracteres de controle (em
+      // especial NUL) fazem o Postgres recusar o INSERT depois do log
+      // de "ofertas selecionadas", e a oferta some sem aparecer.
+      title: cleanText(best.result.title ?? `${perfume.brand} ${perfume.name}`),
+      price: best.price !== null && Number.isFinite(best.price) ? best.price : null,
+      url: cleanText(best.result.url),
       checkedAt: now.toISOString(),
       verified: true,
     });
@@ -247,6 +250,10 @@ export function selectOffers(
       rejectedSample: rejected.slice(0, 8),
     },
   };
+}
+
+function cleanText(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
 }
 
 // Preço só quando o trecho mostra um valor claro em reais; sem chute.
