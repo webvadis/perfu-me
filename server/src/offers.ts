@@ -134,21 +134,47 @@ function relevanceOf(perfume: PerfumeLite, title: string, pathname: string): Rel
   const brandHits = brandTokens.filter((token) => haystack.has(token)).length;
   // Regra apertada: marca + "perfume/colônia" NÃO bastam — isso aceitava
   // outro perfume da mesma marca (ex.: buscando o Natura Kaiak, entrava o
-  // "Essencial Tradicional" do Magalu). É obrigatório pelo menos um token
-  // distintivo do NOME no título ou na URL (acentos/caixa normalizados;
-  // genéricos, curtos e volumes fora). Variantes que contêm o nome
-  // ("Kaiak Urbe" para o Kaiak) continuam aceitas.
-  let relevant = nameHits > 0;
+  // "Essencial Tradicional" do Magalu). E um token distintivo só também
+  // não basta quando o nome tem mais: buscando o "Malbec X", o "x" era
+  // descartado por curto e entravam o "Malbec Icon" e o Malbec clássico.
+  // Agora:
+  // - tokens curtos/numéricos distintivos do nome (x, 5, y, 212...) são
+  //   obrigatórios no título ou na URL;
+  // - com 1 ou 2 tokens distintivos, todos são obrigatórios ("Malbec
+  //   Icon" não aceita título só "Malbec", e vice-versa);
+  // - com 3+ tokens distintivos, todos menos um (a loja pode omitir uma
+  //   palavra de nome longo, ex.: "Flower by Kenzo La Récolte
+  //   Parisienne"), mas os curtos/numéricos continuam obrigatórios.
+  // Variantes que contêm o nome inteiro ("Kaiak Urbe" para o Kaiak, que
+  // tem um token só) continuam aceitas.
+  const rawHaystack = new Set(
+    normalizeText(haystackText)
+      .split(/[^a-z0-9]+/)
+      .filter((token) => token.length >= 1),
+  );
+  const shortTokens = rawNameTokens(perfume.name).filter(
+    (token) =>
+      !GENERIC_TOKENS.has(token) &&
+      (token.length < 2 || /^\d+$/.test(token)),
+  );
+  const shortOk = shortTokens.every((token) => rawHaystack.has(token));
+  // "No 5" também aparece como "Nº 5"/"N°5" nas lojas: o token "no"
+  // conta como presente se o título/URL traz "n" ou "numero".
+  const effectiveNameHits =
+    nameTokens.includes("no") &&
+    !haystack.has("no") &&
+    (rawHaystack.has("n") || rawHaystack.has("numero"))
+      ? nameHits + 1
+      : nameHits;
+  const requiredNameHits =
+    nameTokens.length <= 2 ? nameTokens.length : nameTokens.length - 1;
+  let relevant =
+    nameTokens.length > 0 && effectiveNameHits >= requiredNameHits && shortOk;
   if (nameTokens.length === 0) {
     // Fallback: nome genérico/curto demais, sem token distintivo — ex.:
-    // "Pour Homme" (Versace), "No 5" (Chanel), "Y" (YSL), "Man" (Bvlgari).
+    // "Pour Homme" (Versace), "Y" (YSL), "Man" (Bvlgari).
     // Exige TODOS os tokens crus do nome no título/URL E a marca junto;
     // marca sozinha continua não bastando.
-    const rawHaystack = new Set(
-      normalizeText(haystackText)
-        .split(/[^a-z0-9]+/)
-        .filter((token) => token.length >= 1),
-    );
     const rawTokens = rawNameTokens(perfume.name);
     relevant =
       rawTokens.length > 0 &&
