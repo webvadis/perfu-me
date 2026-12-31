@@ -25,10 +25,12 @@ const result = await Bun.build({
   },
   // Sem publicPath, o Bun devolve o import de asset só com o nome do
   // arquivo ("folha-00-<hash>.jpg"), sem a pasta: a foto do frasco vira
-  // url(folha-00-....jpg) na raiz e dá 404 (caixa em branco na ficha e
-  // no catálogo). Com "./", o import sai "./assets/folha-00-<hash>.jpg",
-  // que é onde o arquivo realmente fica em client/dist.
-  publicPath: "./",
+  // url(folha-00-....jpg) e o fallback SPA devolve HTML (caixa em
+  // branco). O caminho precisa ser absoluto ("/assets/..."), não
+  // relativo ("./assets/..."): na ficha com URL própria
+  // (/perfume/<slug>), o relativo resolveria para /perfume/assets/...
+  // e quebraria bundle, CSS e fotos.
+  publicPath: "/",
   plugins: [tailwind],
 });
 
@@ -44,14 +46,16 @@ if (!js) {
   process.exit(1);
 }
 
-const relative = (path) => `./${path.slice(outdir.length + 1)}`;
+// Caminhos absolutos no HTML também: o index é servido em qualquer
+// rota (fallback SPA), inclusive /perfume/<slug>.
+const absolute = (path) => `/${path.slice(outdir.length + 1)}`;
 let html = await Bun.file(join(clientDir, "index.html")).text();
 html = html.replace(
   '<script src="./src/main.tsx" type="module"></script>',
-  `${css ? `<link rel="stylesheet" href="${relative(css.path)}" />\n    ` : ""}<script src="${relative(js.path)}" type="module"></script>`,
+  `${css ? `<link rel="stylesheet" href="${absolute(css.path)}" />\n    ` : ""}<script src="${absolute(js.path)}" type="module"></script>`,
 );
 await Bun.write(join(outdir, "index.html"), html);
 
 console.log(
-  `cliente buildado: ${result.outputs.length} arquivos em client/dist (js ${relative(js.path)}${css ? `, css ${relative(css.path)}` : ""})`,
+  `cliente buildado: ${result.outputs.length} arquivos em client/dist (js ${absolute(js.path)}${css ? `, css ${absolute(css.path)}` : ""})`,
 );
