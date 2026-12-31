@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import { createFetchHandler } from "./app";
 import { createPgDb, migrate } from "./db";
+import { offersKeyDiagnostic } from "./offers";
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 if (!databaseUrl) {
@@ -36,6 +37,6 @@ const server = Bun.serve({
 });
 
 console.log(`[perfu.me] ouvindo em http://0.0.0.0:${server.port}`);
-if (!process.env.TAVILY_API_KEY?.trim() && !process.env.BRAVE_SEARCH_API_KEY?.trim()) {
-  console.log("[perfu.me] Sem TAVILY_API_KEY/BRAVE_SEARCH_API_KEY: aba Onde comprar mostra links de busca não verificados.");
-}
+// Formato/comprimento da chave (sem o valor) para confirmar no log que o
+// ambiente carregou a chave certa.
+console.log(`[perfu.me] ${offersKeyDiagnostic()}`);

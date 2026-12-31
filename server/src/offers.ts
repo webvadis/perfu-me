@@ -99,6 +99,79 @@ interface SearchQuery {
   domains: string[];
 }
 
+// Chave colada no painel de hospedagem às vezes vem com aspas ao redor ou
+// espaços/quebras de linha junto. Sem limpar, o header Authorization sai
+// inválido (401, sem contabilizar crédito) ou o fetch nem sai (header com
+// quebra de linha lança TypeError). Chaves Tavily/Brave não contêm espaços
+// nem aspas, então remover é seguro.
+export function sanitizeApiKey(raw: string | undefined): string {
+  let key = (raw ?? "").trim();
+  while (key.length >= 2 && /^(".*"|'.*')$/s.test(key)) {
+    key = key.slice(1, -1).trim();
+  }
+  return key.replace(/\s+/g, "");
+}
+
+const MAX_ERROR_SAMPLE = 300;
+
+// Amostra curta e segura do corpo de erro: sem a chave, sem headers.
+function errorSample(text: string, apiKey: string): string {
+  let sample = text.replace(/\s+/g, " ").trim();
+  if (apiKey) sample = sample.split(apiKey).join("[chave omitida]");
+  sample = sample.replace(/Bearer\s+\S+/gi, "Bearer [omitido]");
+  return sample.length > MAX_ERROR_SAMPLE ? `${sample.slice(0, MAX_ERROR_SAMPLE)}…` : sample;
+}
+
+export class SearchProviderError extends Error {
+  readonly provider: OffersProvider;
+  readonly status: number | null;
+  readonly detail: string;
+
+  constructor(provider: OffersProvider, status: number | null, detail: string) {
+    super(
+      status === null
+        ? `${provider}: ${detail}`
+        : `${provider} respondeu HTTP ${status}${detail ? `: ${detail}` : ""}`,
+    );
+    this.name = "SearchProviderError";
+    this.provider = provider;
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function providerError(
+  provider: OffersProvider,
+  response: Response,
+  apiKey: string,
+): Promise<SearchProviderError> {
+  let body = "";
+  try {
+    body = await response.text();
+  } catch {
+    // Corpo ilegível: o status sozinho já orienta o diagnóstico.
+  }
+  return new SearchProviderError(provider, response.status, errorSample(body, apiKey));
+}
+
+// Descrição segura de um erro qualquer para o log: nome, mensagem e causa
+// (código de rede, ex.: ENOTFOUND, ECONNRESET, timeout) — nunca a chave.
+export function describeSearchError(error: unknown, apiKey = ""): string {
+  if (error instanceof SearchProviderError) return error.message;
+  if (error instanceof Error) {
+    const cause = (error as { cause?: unknown }).cause;
+    let causeText = "";
+    if (cause instanceof Error) {
+      const code = (cause as { code?: unknown }).code;
+      causeText = ` (causa: ${cause.name}${typeof code === "string" ? ` ${code}` : ""}: ${cause.message})`;
+    } else if (cause !== undefined && cause !== null) {
+      causeText = ` (causa: ${String(cause)})`;
+    }
+    return errorSample(`${error.name}: ${error.message}${causeText}`, apiKey);
+  }
+  return errorSample(String(error), apiKey);
+}
+
 async function tavilySearch(apiKey: string, { query, domains }: SearchQuery): Promise<SearchResult[]> {
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST",
@@ -115,7 +188,7 @@ async function tavilySearch(apiKey: string, { query, domains }: SearchQuery): Pr
     }),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error(`Tavily respondeu ${response.status}`);
+  if (!response.ok) throw await providerError("tavily", response, apiKey);
   const data = (await response.json()) as {
     results?: { title?: string; url?: string; content?: string }[];
   };
@@ -132,7 +205,7 @@ async function braveSearch(apiKey: string, query: string): Promise<SearchResult[
     headers: { "X-Subscription-Token": apiKey, Accept: "application/json" },
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error(`Brave Search respondeu ${response.status}`);
+  if (!response.ok) throw await providerError("brave", response, apiKey);
   const data = (await response.json()) as {
     web?: { results?: { title?: string; url?: string; description?: string }[] };
   };
@@ -146,9 +219,33 @@ export type OffersProvider = "tavily" | "brave";
 // Prioridade: Tavily (gratuita, sem cartão) primeiro; Brave como
 // alternativa; nenhuma chave = links de busca não verificados.
 export function offersProvider(): OffersProvider | null {
-  if (process.env.TAVILY_API_KEY?.trim()) return "tavily";
-  if (process.env.BRAVE_SEARCH_API_KEY?.trim()) return "brave";
+  if (sanitizeApiKey(process.env.TAVILY_API_KEY)) return "tavily";
+  if (sanitizeApiKey(process.env.BRAVE_SEARCH_API_KEY)) return "brave";
   return null;
+}
+
+function providerApiKey(provider: OffersProvider): string {
+  return sanitizeApiKey(
+    provider === "tavily" ? process.env.TAVILY_API_KEY : process.env.BRAVE_SEARCH_API_KEY,
+  );
+}
+
+// Diagnóstico seguro para o log de subida: confirma se a chave carregou e
+// se o formato é o esperado, sem expor nenhum trecho do valor.
+export function offersKeyDiagnostic(): string {
+  const provider = offersProvider();
+  if (!provider) {
+    return "sem TAVILY_API_KEY/BRAVE_SEARCH_API_KEY: aba Onde comprar mostra links de busca não verificados.";
+  }
+  const raw =
+    provider === "tavily" ? process.env.TAVILY_API_KEY! : process.env.BRAVE_SEARCH_API_KEY!;
+  const key = providerApiKey(provider);
+  const format =
+    provider === "tavily"
+      ? `começa com tvly-: ${key.startsWith("tvly-") ? "sim" : "NÃO"}`
+      : "formato livre (Brave)";
+  const cleaned = raw !== key ? "; aspas/espaços removidos na leitura" : "";
+  return `verificação de ofertas via ${provider}: chave presente (${format}, comprimento ${key.length}${cleaned}).`;
 }
 
 export function offersConfigured(): boolean {
@@ -161,10 +258,7 @@ export function offersConfigured(): boolean {
 export async function checkOffersFor(db: Db, perfume: PerfumeLite): Promise<Offer[]> {
   const provider = offersProvider();
   if (!provider) throw new Error("Nenhuma chave de busca configurada (TAVILY_API_KEY ou BRAVE_SEARCH_API_KEY)");
-  const apiKey =
-    provider === "tavily"
-      ? process.env.TAVILY_API_KEY!.trim()
-      : process.env.BRAVE_SEARCH_API_KEY!.trim();
+  const apiKey = providerApiKey(provider);
 
   const base = `perfume ${perfume.brand} ${perfume.name} comprar preço Brasil`;
   const allDomains = STORES.flatMap((store) => store.domains);
@@ -198,12 +292,31 @@ export async function checkOffersFor(db: Db, perfume: PerfumeLite): Promise<Offe
     } catch (error) {
       // Uma consulta falhando não invalida as outras; se TODAS falharem,
       // quem chama cai para os links não verificados (sem gravar nada).
+      // O fallback é silencioso na interface, então o log é o único lugar
+      // onde a causa aparece: provedor, status HTTP e amostra do erro, ou
+      // nome/mensagem/causa do erro de rede. Nunca a chave nem headers.
       failures++;
       lastError = error;
+      console.error(
+        `[perfu.me] ofertas: busca ${index + 1}/${queries.length} via ${provider} falhou ` +
+          `(perfume ${perfume.id}, domínios ${searchQuery.domains.join(",")}): ` +
+          describeSearchError(error, apiKey),
+      );
     }
   }
   if (failures === queries.length) {
+    console.error(
+      `[perfu.me] ofertas: todas as ${queries.length} buscas via ${provider} falharam ` +
+        `(perfume ${perfume.id}); caindo para links não verificados. Último erro: ` +
+        describeSearchError(lastError, apiKey),
+    );
     throw lastError instanceof Error ? lastError : new Error("Busca de ofertas indisponível");
+  }
+  if (failures > 0) {
+    console.error(
+      `[perfu.me] ofertas: ${failures}/${queries.length} buscas via ${provider} falharam ` +
+        `(perfume ${perfume.id}); seguindo com os resultados das demais.`,
+    );
   }
 
   const now = new Date();
