@@ -1,0 +1,60 @@
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Jost:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 36px;
+  --text-4xl: 36px; --text-4xl--line-height: 40px;
+}
+
+/* Malbec (padrão): marrom bem escuro, mogno, cobre e champanhe,
+   combinando com a logomarca. */
+.app, .app[data-theme="malbec"] {
+  --bg: #160d08; --surface: #241610; --surface2: #2e1c12;
+  --text: #f6e7ce; --dim: #cdb096; --border: #5a3820;
+  --accent: #cf8a45; --on-accent: #1c0f07; --gold: #e3b96e; --chip: #38200f;
+  --nav: rgba(22,13,8,.92);
+  --heart: #e07856; --logo-accent: #d9a55c; --logo-slogan: #c2b2a4;
+}
+/* Catppuccin Mocha: fundo arroxeado profundo, texto lavanda claro
+   e acentos pastel (mauve, peach, yellow, red). */
+.app[data-theme="catppuccin"] {
+  --bg: #1e1e2e; --surface: #313244; --surface2: #3a3b52;
+  --text: #cdd6f4; --dim: #bac2de; --border: #585b70;
+  --accent: #cba6f7; --on-accent: #1e1e2e; --gold: #f9e2af; --chip: #45475a;
+  --nav: rgba(30,30,46,.92);
+  --heart: #f38ba8; --logo-accent: #fab387; --logo-slogan: #a6adc8;
+}
+.app[data-theme="botanico"] {
+  --bg: #edf2ea; --surface: #fbfdf8; --surface2: #f0f5ec;
+  --text: #1d2b1e; --dim: #576b57; --border: #d0dcc7;
+  --accent: #2e6b3e; --on-accent: #f2fbf0; --gold: #8a6d2f; --chip: #e1ebd8;
+  --nav: rgba(237,242,234,.92);
+  --heart: #b81f4e; --logo-accent: #7c3f16; --logo-slogan: #4f554e;
+}
+.app[data-theme="ambar"] {
+  --bg: #f6efe1; --surface: #fffaf0; --surface2: #faf1de;
+  --text: #33241a; --dim: #7a6350; --border: #e4d2b4;
+  --accent: #96550f; --on-accent: #fff7ea; --gold: #a87b2f; --chip: #f0e0c2;
+  --nav: rgba(246,239,225,.94);
+  --heart: #b81f4e; --logo-accent: #7c3f16; --logo-slogan: #5c554b;
+}
+
+.app {
+  background: var(--bg); color: var(--text);
+  font-family: "Jost", system-ui, sans-serif;
+  min-height: 100vh;
+}
+.serif { font-family: "Cormorant Garamond", Georgia, serif; }
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.5rem;
+  }
+}
