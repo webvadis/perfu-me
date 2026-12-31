@@ -409,6 +409,87 @@ check(
   pourHomme.offers,
 );
 
+// Caso real Malbec X (31/12/2026): o token "x" era descartado por curto
+// e a verificação aceitou o "Malbec Icon" (Mercado Livre) e o Malbec
+// clássico (Amazon) como se fossem o Malbec X. Token curto/numérico do
+// nome agora é obrigatório, e nome com 2 tokens distintivos exige os dois.
+const malbecX = { id: "o-boticario-malbec-x", name: "Malbec X", brand: "O Boticário" };
+const malbecXRelevance = selectOffers(
+  malbecX,
+  [
+    // Mercado Livre: variante errada (Icon) — rejeitada.
+    {
+      title: "Colônia Malbec Icon 100ml - O Boticário Masculino | Frete grátis",
+      url: "https://produto.mercadolivre.com.br/MLB-123456789-colonia-malbec-icon-100ml-_JM",
+      snippet: "R$ 189,90",
+    },
+    // Amazon: Malbec clássico, sem o X — rejeitado.
+    {
+      title: "Malbec Desodorante Colônia 100ml Perfume Masculino O Boticário | Amazon.com.br",
+      url: "https://www.amazon.com.br/Malbec-Desodorante-Colonia/dp/B0MALBEC01",
+      snippet: "R$ 101,04",
+    },
+    // Magalu: o Malbec X de verdade — aceito.
+    {
+      title: "Perfume Malbec X O Boticário 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-malbec-x-o-boticario/p/999999999/pf/perf/",
+      snippet: "R$ 229,90 no Pix",
+    },
+  ],
+  new Date(),
+);
+check(
+  "relevância Malbec X: Icon e clássico rejeitados, Malbec X aceito",
+  malbecXRelevance.offers.length === 1 &&
+    malbecXRelevance.offers[0]?.store === "Magalu" &&
+    malbecXRelevance.offers[0]?.price === 229.9,
+  malbecXRelevance.offers,
+);
+// E o inverso: buscando o Malbec Icon, título só "Malbec" não basta;
+// nome longo (3+ tokens) aceita a loja omitir uma palavra.
+const malbecIcon = selectOffers(
+  { id: "o-boticario-malbec-icon", name: "Malbec Icon", brand: "O Boticário" },
+  [
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://www.amazon.com.br/Malbec-Colonia/dp/B0MALBEC01",
+      snippet: "R$ 101,04",
+    },
+    {
+      title: "Colônia Malbec Icon 100ml O Boticário",
+      url: "https://produto.mercadolivre.com.br/MLB-123456789-colonia-malbec-icon-_JM",
+      snippet: "R$ 189,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "relevância 2 tokens: Malbec Icon exige os dois, Malbec puro não entra",
+  malbecIcon.offers.length === 1 && malbecIcon.offers[0]?.store === "Mercado Livre",
+  malbecIcon.offers,
+);
+const no5 = selectOffers(
+  { id: "chanel-no-5", name: "No 5", brand: "Chanel" },
+  [
+    {
+      title: "Perfume Chanel Coco Mademoiselle 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-chanel-coco/p/111111111/pf/perf/",
+      snippet: "R$ 899,90",
+    },
+    {
+      title: "Perfume Chanel Nº 5 Eau de Parfum 100ml",
+      url: "https://www.amazon.com.br/Chanel-No-5/dp/B0CHANEL05",
+      snippet: "R$ 949,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "relevância No 5: número obrigatório, Nº aceito, outro Chanel rejeitado",
+  no5.offers.length === 1 && no5.offers[0]?.store === "Amazon",
+  no5.offers,
+);
+
 // Caso real Lattafa Yara: a Tavily devolveu 16 resultados únicos e 0
 // aceitos — listagem, buscas da Amazon, review de outro perfume e página
 // de parceiro de outro perfume da marca. Todos continuam rejeitados, e

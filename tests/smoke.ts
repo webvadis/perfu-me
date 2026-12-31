@@ -63,6 +63,19 @@ const homeHtml = await home.text();
 check("GET / serve o cliente buildado", home.status === 200 && homeHtml.includes("perfu.me"), home.status);
 const spa = await fetch(`${base}/qualquer/rota`);
 check("fallback SPA serve index.html", spa.status === 200 && (await spa.text()).includes("perfu.me"));
+// Foto do frasco: o bundle precisa pedir a folha de sprite em
+// ./assets/folha-... (sem a pasta, a URL cai na raiz, o fallback SPA
+// devolve HTML e a caixa da foto fica em branco) e o servidor precisa
+// entregar o JPEG nesse caminho.
+const bundlePath = homeHtml.match(/src="(\.\/assets\/[^"]+\.js)"/)?.[1];
+const bundle = bundlePath ? await (await fetch(`${base}/${bundlePath.slice(2)}`)).text() : "";
+const sheetPath = bundle.match(/\.\/assets\/folha-\d+-[a-z0-9]+\.jpg/)?.[0];
+const sheet = sheetPath ? await fetch(`${base}/${sheetPath.slice(2)}`) : null;
+check(
+  "folha de sprite referenciada em ./assets/ e servida como JPEG",
+  !!sheetPath && sheet?.status === 200 && (sheet.headers.get("content-type") ?? "").includes("image"),
+  { bundlePath, sheetPath, status: sheet?.status, type: sheet?.headers.get("content-type") },
+);
 
 // conta: criar, duplicar, login errado, login certo, me
 const registered = await action("register", {
