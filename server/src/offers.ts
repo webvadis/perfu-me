@@ -79,6 +79,11 @@ const GENERIC_TOKENS = new Set([
   "toilette", "parfum", "masculino", "feminino", "masculina", "feminina",
   "ml", "comprar", "preco", "oferta", "ofertas", "promocao", "original",
   "o", "a", "e", "the", "for", "men", "women", "man", "woman",
+  // Preposições/artigos e termos de concentração/apresentação que aparecem
+  // em qualquer ficha e não distinguem um perfume do outro.
+  "pour", "homme", "femme", "le", "la", "les", "el", "il", "di", "du",
+  "des", "au", "aux", "em", "com", "para", "por", "by", "in", "on",
+  "edp", "edt", "edc", "spray", "vaporisateur",
 ]);
 
 function normalizeText(text: string): string {
@@ -88,10 +93,29 @@ function normalizeText(text: string): string {
     .toLowerCase();
 }
 
+// Volume ("100ml", "3.4oz" vira "3"+"4oz") não distingue perfume nenhum.
+function isVolumeToken(token: string): boolean {
+  return /^\d+(ml|oz|l)$/.test(token);
+}
+
 function tokensOf(text: string): string[] {
   return normalizeText(text)
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length >= 2 && !GENERIC_TOKENS.has(token));
+    .filter(
+      (token) => token.length >= 2 && !GENERIC_TOKENS.has(token) && !isVolumeToken(token),
+    );
+}
+
+// Tokens crus do nome, sem descartar curtos/genéricos: só para o fallback
+// de nomes que não têm nenhum token distintivo (ver relevanceOf).
+function rawNameTokens(name: string): string[] {
+  return [
+    ...new Set(
+      normalizeText(name)
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length >= 1 && !isVolumeToken(token)),
+    ),
+  ];
 }
 
 interface Relevance {
@@ -102,17 +126,35 @@ interface Relevance {
 }
 
 function relevanceOf(perfume: PerfumeLite, title: string, pathname: string): Relevance {
-  const haystack = new Set(tokensOf(`${title} ${pathname.replace(/[/_-]+/g, " ")}`));
+  const haystackText = `${title} ${pathname.replace(/[/_-]+/g, " ")}`;
+  const haystack = new Set(tokensOf(haystackText));
   const nameTokens = [...new Set(tokensOf(perfume.name))];
   const brandTokens = [...new Set(tokensOf(perfume.brand))];
   const nameHits = nameTokens.filter((token) => haystack.has(token)).length;
   const brandHits = brandTokens.filter((token) => haystack.has(token)).length;
-  // Nome é o sinal forte; marca sozinha só conta se o título/caminho
-  // também falar de perfume/colônia (senão é página institucional da marca).
-  const mentionsFragrance = /perfume|colonia|eau de|fragrancia/.test(
-    normalizeText(`${title} ${pathname}`),
-  );
-  const relevant = nameHits > 0 || (brandHits > 0 && mentionsFragrance);
+  // Regra apertada: marca + "perfume/colônia" NÃO bastam — isso aceitava
+  // outro perfume da mesma marca (ex.: buscando o Natura Kaiak, entrava o
+  // "Essencial Tradicional" do Magalu). É obrigatório pelo menos um token
+  // distintivo do NOME no título ou na URL (acentos/caixa normalizados;
+  // genéricos, curtos e volumes fora). Variantes que contêm o nome
+  // ("Kaiak Urbe" para o Kaiak) continuam aceitas.
+  let relevant = nameHits > 0;
+  if (nameTokens.length === 0) {
+    // Fallback: nome genérico/curto demais, sem token distintivo — ex.:
+    // "Pour Homme" (Versace), "No 5" (Chanel), "Y" (YSL), "Man" (Bvlgari).
+    // Exige TODOS os tokens crus do nome no título/URL E a marca junto;
+    // marca sozinha continua não bastando.
+    const rawHaystack = new Set(
+      normalizeText(haystackText)
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length >= 1),
+    );
+    const rawTokens = rawNameTokens(perfume.name);
+    relevant =
+      rawTokens.length > 0 &&
+      rawTokens.every((token) => rawHaystack.has(token)) &&
+      brandHits > 0;
+  }
   return { nameHits, brandHits, score: nameHits * 3 + brandHits, relevant };
 }
 
