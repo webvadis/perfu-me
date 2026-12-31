@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { mergeCheckedOffers, type CheckOffersResult } from "./offers-display";
 import { CATS, PERFUMES, SPRITE_COLS, SPRITE_ROWS, type Category, type Perfume } from "./catalog";
 
 type Stats = ApiResponse<typeof api, "perfumeStats">["stats"][number];
@@ -916,6 +917,19 @@ function PerfumeDetail({
     queryClient.invalidateQueries({ queryKey: ["stats"] });
   };
 
+  // O resultado da verificação entra no cache do detalhe na hora, sem
+  // depender do refetch: se ele atrasar ou falhar, a aba continua
+  // mostrando as ofertas recém-gravadas (e a data da verificação).
+  const onOffersChecked = (result: CheckOffersResult) => {
+    queryClient.setQueryData<Detail>(["detail", p.id, token], (old) => {
+      if (!old) return old;
+      const offers = mergeCheckedOffers(old.offers, result);
+      if (!offers) return old;
+      return { ...old, offers, offersCheckedAt: result.checkedAt, offersVerified: true };
+    });
+    invalidate();
+  };
+
   const vote = useMutation({
     mutationFn: (patch: { rating?: number; intensity?: number; projection?: number; longevity?: number }) =>
       api.vote({ token: token ?? "", perfumeId: p.id, ...patch }),
@@ -1144,7 +1158,7 @@ function PerfumeDetail({
         />
       )}
 
-      {tab === "lojas" && data && <Stores perfume={p} data={data} onChanged={invalidate} />}
+      {tab === "lojas" && data && <Stores perfume={p} data={data} onChanged={onOffersChecked} />}
     </section>
   );
 }
@@ -1313,18 +1327,26 @@ function Comments({
   );
 }
 
-function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detail; onChanged: () => void }) {
+function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detail; onChanged: (result: CheckOffersResult) => void }) {
   const [error, setError] = useState("");
+  const check = useMutation({
+    mutationFn: () => api.checkOffers({ perfumeId: p.id }),
+    onSuccess: (result) => { setError(""); onChanged(result); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível verificar as lojas agora."),
+  });
+  // O que a aba mostra: o resultado da verificação recém-feita mesclado
+  // com os links de busca das lojas sem oferta. Não depende do refetch
+  // do detalhe, que pode atrasar ou falhar e deixaria a tela no estado
+  // anterior mesmo com ofertas já gravadas.
+  const merged = check.data ? mergeCheckedOffers(data.offers, check.data) : null;
+  const offers = merged ?? data.offers;
+  const offersCheckedAt = merged && check.data ? check.data.checkedAt : data.offersCheckedAt;
+  const offersVerified = merged ? true : data.offersVerified;
   // Verificação já rodou mas nenhuma oferta confiável foi extraída: os
   // cartões são links de busca e o texto precisa dizer isso, sem fingir
   // que nunca verificamos.
   const checkedWithoutOffers =
-    data.offersVerified && !!data.offersCheckedAt && !data.offers.some((o) => o.verified);
-  const check = useMutation({
-    mutationFn: () => api.checkOffers({ perfumeId: p.id }),
-    onSuccess: () => { setError(""); onChanged(); },
-    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível verificar as lojas agora."),
-  });
+    offersVerified && !!offersCheckedAt && !offers.some((o) => o.verified);
 
   return (
     <div className="py-6">
@@ -1342,11 +1364,11 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
       </div>
       <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
         Faixa de referência: {priceLabel(p)}.
-        {data.offersVerified
+        {offersVerified
           ? checkedWithoutOffers
-            ? ` Buscamos nas lojas em ${fmtDate(data.offersCheckedAt!)} e não encontramos página de produto confiável para este perfume: os cartões abaixo são links de busca, sem preço conferido.`
-            : data.offersCheckedAt
-              ? ` Última verificação nas lojas: ${fmtDate(data.offersCheckedAt)}.`
+            ? ` Buscamos nas lojas em ${fmtDate(offersCheckedAt!)} e não encontramos página de produto confiável para este perfume: os cartões abaixo são links de busca, sem preço conferido.`
+            : offersCheckedAt
+              ? ` Última verificação nas lojas: ${fmtDate(offersCheckedAt)}.`
               : " Ainda não verificamos as lojas para este perfume."
           : " A verificação automática de preços não está ativa nesta cópia do site: os cartões abaixo são links de busca nas lojas, sem preço conferido."}
       </p>
@@ -1369,7 +1391,7 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
 
       <div className="mt-4 grid gap-3 md:grid-cols-3">
         {STORES.map((store) => {
-          const offer = data.offers.find((o) => o.store === store);
+          const offer = offers.find((o) => o.store === store);
           return (
             <div key={store} className="rounded-2xl border p-4" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
               <p className="serif text-xl font-bold">{store}</p>
@@ -1377,8 +1399,8 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
                 <OfferLink perfume={p} offer={offer} />
               ) : (
                 <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
-                  {data.offersVerified
-                    ? data.offersCheckedAt
+                  {offersVerified
+                    ? offersCheckedAt
                       ? "Sem oferta encontrada na última verificação."
                       : "Toque em “Verificar agora” para procurar."
                     : "Busca não verificada nesta cópia do site."}
