@@ -56,18 +56,6 @@ export function searchLinksFor(perfume: PerfumeLite): Offer[] {
   }));
 }
 
-function isProductUrl(url: string): boolean {
-  try {
-    const { hostname, pathname } = new URL(url);
-    if (hostname.endsWith("magazineluiza.com.br")) return pathname.includes("/p/");
-    if (hostname.endsWith("amazon.com.br")) return pathname.includes("/dp/") || pathname.includes("/gp/product/");
-    if (hostname.endsWith("mercadolivre.com.br")) return /MLB-?\d+/i.test(pathname) || pathname.includes("/p/");
-    return false;
-  } catch {
-    return false;
-  }
-}
-
 function storeOf(url: string): string | null {
   try {
     const host = new URL(url).hostname;
@@ -78,6 +66,187 @@ function storeOf(url: string): string | null {
     return null;
   }
   return null;
+}
+
+// --- Relevância: título/URL precisam falar deste perfume -----------------
+// A Tavily devolve com frequência páginas da loja que não são do perfume
+// (categoria, outro produto, vitrine). Sem este filtro, afrouxar o padrão
+// de URL aceitaria oferta errada; com ele, dá para aceitar páginas de
+// produto com URL fora do padrão clássico sem inventar relação.
+
+const GENERIC_TOKENS = new Set([
+  "perfume", "perfumes", "colonia", "eau", "de", "do", "da", "dos", "das",
+  "toilette", "parfum", "masculino", "feminino", "masculina", "feminina",
+  "ml", "comprar", "preco", "oferta", "ofertas", "promocao", "original",
+  "o", "a", "e", "the", "for", "men", "women", "man", "woman",
+]);
+
+function normalizeText(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase();
+}
+
+function tokensOf(text: string): string[] {
+  return normalizeText(text)
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 2 && !GENERIC_TOKENS.has(token));
+}
+
+interface Relevance {
+  nameHits: number;
+  brandHits: number;
+  score: number;
+  relevant: boolean;
+}
+
+function relevanceOf(perfume: PerfumeLite, title: string, pathname: string): Relevance {
+  const haystack = new Set(tokensOf(`${title} ${pathname.replace(/[/_-]+/g, " ")}`));
+  const nameTokens = [...new Set(tokensOf(perfume.name))];
+  const brandTokens = [...new Set(tokensOf(perfume.brand))];
+  const nameHits = nameTokens.filter((token) => haystack.has(token)).length;
+  const brandHits = brandTokens.filter((token) => haystack.has(token)).length;
+  // Nome é o sinal forte; marca sozinha só conta se o título/caminho
+  // também falar de perfume/colônia (senão é página institucional da marca).
+  const mentionsFragrance = /perfume|colonia|eau de|fragrancia/.test(
+    normalizeText(`${title} ${pathname}`),
+  );
+  const relevant = nameHits > 0 || (brandHits > 0 && mentionsFragrance);
+  return { nameHits, brandHits, score: nameHits * 3 + brandHits, relevant };
+}
+
+// --- Classificação da página ----------------------------------------------
+// "product": URL clássica de produto da loja.
+// "page": página específica e relevante, fora do padrão clássico
+//         (fallback, só entra se não houver "product" na loja).
+// null: busca/listagem/categoria/home ou página sem relação — rejeitada.
+
+type PageKind = "product" | "page";
+
+const LISTING_SEGMENTS = new Set([
+  "busca", "search", "s", "categoria", "categorias", "departamento",
+  "departamentos", "selecao", "vitrine", "loja", "lojas", "stores",
+  "store", "b", "l", "ofertas", "promocoes", "mais-vendidos",
+  "resultados", "listagem", "catalogo",
+]);
+
+function classifyPage(store: string, url: URL): PageKind | null {
+  const host = url.hostname;
+  const path = url.pathname.toLowerCase();
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length === 0) return null; // home da loja
+  if (host.startsWith("lista.")) return null; // listagem do Mercado Livre
+  if (segments.some((segment) => LISTING_SEGMENTS.has(segment))) return null;
+  // Busca disfarçada: /s?k=..., ?q=... em caminho curto/genérico.
+  if (url.searchParams.has("k") || url.searchParams.has("search")) return null;
+
+  const isProduct =
+    store === "Magalu"
+      ? segments.includes("p") ||
+        segments.includes("produto") ||
+        segments.some((segment) => /^\d{6,}$/.test(segment))
+      : store === "Amazon"
+        ? /\/(dp|gp\/product|gp\/aw\/d)\/[a-z0-9]{10}/i.test(path) ||
+          segments.includes("dp")
+        : /mlb-?\d+/i.test(path) || segments.includes("p") || host.startsWith("produto.");
+  if (isProduct) return "product";
+
+  // Fallback: slug específico (várias palavras) sugere página de um item,
+  // não vitrine. A relevância ao perfume é exigida por quem chama.
+  const slugWords = segments.join("-").split("-").filter((word) => word.length >= 3);
+  return slugWords.length >= 3 ? "page" : null;
+}
+
+export interface OffersDiagnostic {
+  totalResults: number;
+  acceptedByStore: Record<string, number>;
+  rejectedSample: string[];
+}
+
+interface Candidate {
+  store: string;
+  kind: PageKind;
+  relevance: Relevance;
+  price: number | null;
+  result: SearchResult;
+  index: number;
+}
+
+// Seleção pura (testável sem rede/banco): 1 oferta por loja, preferindo
+// URL de produto, depois preço no trecho, depois relevância e ordem.
+export function selectOffers(
+  perfume: PerfumeLite,
+  results: SearchResult[],
+  now: Date,
+): { offers: Offer[]; diagnostic: OffersDiagnostic } {
+  const acceptedByStore: Record<string, number> = Object.fromEntries(
+    STORES.map((store) => [store.label, 0]),
+  );
+  const rejected: string[] = [];
+  const candidates: Candidate[] = [];
+
+  results.forEach((result, index) => {
+    if (!result.url) return;
+    const store = storeOf(result.url);
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(result.url);
+    } catch {
+      parsed = null;
+    }
+    const kind = store && parsed ? classifyPage(store, parsed) : null;
+    const relevance =
+      store && parsed ? relevanceOf(perfume, result.title ?? "", parsed.pathname) : null;
+    if (!store || !parsed || !kind || !relevance?.relevant) {
+      if (parsed) {
+        // Amostra segura para diagnóstico: host + caminho, sem query.
+        const sample = `${parsed.hostname}${parsed.pathname}`.slice(0, 120);
+        if (!rejected.includes(sample)) rejected.push(sample);
+      }
+      return;
+    }
+    acceptedByStore[store] = (acceptedByStore[store] ?? 0) + 1;
+    candidates.push({
+      store,
+      kind,
+      relevance,
+      price: priceFromSnippet(`${result.title ?? ""} ${result.snippet ?? ""}`),
+      result,
+      index,
+    });
+  });
+
+  const offers: Offer[] = [];
+  for (const store of STORES) {
+    const mine = candidates
+      .filter((candidate) => candidate.store === store.label)
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "product" ? -1 : 1;
+        if ((a.price !== null) !== (b.price !== null)) return a.price !== null ? -1 : 1;
+        if (a.relevance.score !== b.relevance.score) return b.relevance.score - a.relevance.score;
+        return a.index - b.index;
+      });
+    const best = mine[0];
+    if (!best?.result.url) continue;
+    offers.push({
+      store: store.label,
+      title: best.result.title ?? `${perfume.brand} ${perfume.name}`,
+      price: best.price,
+      url: best.result.url,
+      checkedAt: now.toISOString(),
+      verified: true,
+    });
+  }
+
+  return {
+    offers,
+    diagnostic: {
+      totalResults: results.length,
+      acceptedByStore,
+      rejectedSample: rejected.slice(0, 8),
+    },
+  };
 }
 
 // Preço só quando o trecho mostra um valor claro em reais; sem chute.
@@ -320,22 +489,21 @@ export async function checkOffersFor(db: Db, perfume: PerfumeLite): Promise<Offe
   }
 
   const now = new Date();
-  const seenStores = new Set<string>();
-  const offers: Offer[] = [];
-  for (const candidate of merged) {
-    if (!candidate.url || !isProductUrl(candidate.url)) continue;
-    const store = storeOf(candidate.url);
-    if (!store || seenStores.has(store)) continue;
-    seenStores.add(store);
-    offers.push({
-      store,
-      title: candidate.title ?? `${perfume.brand} ${perfume.name}`,
-      price: priceFromSnippet(`${candidate.title ?? ""} ${candidate.snippet ?? ""}`),
-      url: candidate.url,
-      checkedAt: now.toISOString(),
-      verified: true,
-    });
-  }
+  const { offers, diagnostic } = selectOffers(perfume, merged, now);
+  // Diagnóstico de cada verificação: se voltar vazio, o log mostra quantos
+  // resultados vieram, quantos passaram por loja e uma amostra dos
+  // caminhos rejeitados (host + caminho, sem query string e sem a chave).
+  const accepted = STORES.map(
+    (store) => `${store.label}: ${diagnostic.acceptedByStore[store.label] ?? 0}`,
+  ).join(", ");
+  console.log(
+    `[perfu.me] ofertas: verificação via ${provider} (perfume ${perfume.id}): ` +
+      `${diagnostic.totalResults} resultado(s) único(s), aceitos por loja [${accepted}], ` +
+      `${offers.length} oferta(s) selecionada(s).` +
+      (offers.length === 0 && diagnostic.rejectedSample.length > 0
+        ? ` Rejeitados (amostra): ${diagnostic.rejectedSample.join(" | ")}`
+        : ""),
+  );
 
   await db.query("DELETE FROM offers WHERE perfume_id = $1", [perfume.id]);
   for (const offer of offers) {

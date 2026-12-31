@@ -469,13 +469,20 @@ export const Actions = {
         "SELECT checked_at FROM offer_checks WHERE perfume_id = $1",
         [args.perfumeId],
       );
-      if (check && Date.now() - new Date(check.checked_at).getTime() < 3600 * 1000) {
-        return {
-          offers: await storedOffers(db, args.perfumeId),
-          checkedAt: toIso(check.checked_at),
-          cached: true,
-          verified: true,
-        };
+      if (check) {
+        const stored = await storedOffers(db, args.perfumeId);
+        // Cache de 1h quando há oferta; verificação que voltou vazia só
+        // segura 5 minutos, para uma nova tentativa (ex.: depois de
+        // ajuste na extração) não ficar presa no resultado vazio.
+        const cacheMs = stored.length > 0 ? 3600 * 1000 : 5 * 60 * 1000;
+        if (Date.now() - new Date(check.checked_at).getTime() < cacheMs) {
+          return {
+            offers: stored,
+            checkedAt: toIso(check.checked_at),
+            cached: true,
+            verified: true,
+          };
+        }
       }
       try {
         const offers = await checkOffersFor(db, perfume);
