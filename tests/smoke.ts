@@ -13,6 +13,7 @@ import { CATALOG_LITE } from "../server/src/catalog-lite";
 
 // Garante o modo "sem verificação de ofertas" e um CRON_SECRET conhecido.
 delete process.env.BRAVE_SEARCH_API_KEY;
+delete process.env.TAVILY_API_KEY;
 process.env.CRON_SECRET = "segredo-de-teste";
 
 const pg = new PGlite();
@@ -143,7 +144,7 @@ check("deleteComment apaga o próprio comentário", removed.result?.ok === true,
 // ofertas sem chave: links de busca não verificados
 const offers = await action("checkOffers", { perfumeId: perfume.id });
 check(
-  "checkOffers sem BRAVE_SEARCH_API_KEY devolve busca não verificada",
+  "checkOffers sem chave de busca devolve busca não verificada",
   offers.result?.verified === false &&
     offers.result?.offers?.length === 3 &&
     offers.result.offers.every((o: any) => o.verified === false && o.price === null && o.url.startsWith("https://")),
