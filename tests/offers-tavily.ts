@@ -10,7 +10,12 @@ import { PGlite } from "@electric-sql/pglite";
 import { createFetchHandler } from "../server/src/app";
 import { migrate, type Db } from "../server/src/db";
 import { CATALOG_LITE } from "../server/src/catalog-lite";
-import { offersKeyDiagnostic, sanitizeApiKey, selectOffers } from "../server/src/offers";
+import {
+  offerSearchQueries,
+  offersKeyDiagnostic,
+  sanitizeApiKey,
+  selectOffers,
+} from "../server/src/offers";
 import { mergeCheckedOffers } from "../client/src/offers-display";
 
 // Tavily é o provedor principal: mesmo com a Brave configurada, quem
@@ -404,21 +409,129 @@ check(
   pourHomme.offers,
 );
 
+// Caso real Lattafa Yara: a Tavily devolveu 16 resultados únicos e 0
+// aceitos — listagem, buscas da Amazon, review de outro perfume e página
+// de parceiro de outro perfume da marca. Todos continuam rejeitados, e
+// review do perfume CERTO também não é página de compra.
+const yara = { id: "lattafa-yara", name: "Yara", brand: "Lattafa" };
+const yaraRejected = selectOffers(
+  yara,
+  [
+    {
+      title: "Perfume Lattafa Sereia",
+      url: "https://lista.mercadolivre.com.br/perfume-lattafa-sereia",
+      snippet: "R$ 189,90",
+    },
+    {
+      title: "Amazon.com.br: perfume yara",
+      url: "https://www.amazon.com.br/perfume-yara/s",
+      snippet: "R$ 199,90",
+    },
+    {
+      title: "Amazon.com.br: yara lattafa",
+      url: "https://www.amazon.com.br/yara-lattafa/s",
+      snippet: "R$ 199,90",
+    },
+    {
+      title: "Avaliações Perfume Khaltaat Al Arab Lattafa",
+      url: "https://www.magazineluiza.com.br/review/123456789/perfume-khaltaat-al-arab-lattafa/",
+      snippet: "R$ 179,90",
+    },
+    {
+      title: "Avaliações Perfume Lattafa Yara 100ml",
+      url: "https://www.magazineluiza.com.br/review/987654321/perfume-lattafa-yara-100ml/",
+      snippet: "R$ 219,90",
+    },
+    {
+      title: "Perfume Lattafa Asad 100ml - Magalu",
+      url: "https://clube.magazineluiza.com.br/parceiros/loja-parceira/perfume-lattafa-asad-100ml/p/123456789/",
+      snippet: "R$ 229,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "yara: URLs reais rejeitadas (listagem, busca, review, parceiro de outro perfume)",
+  yaraRejected.offers.length === 0 &&
+    yaraRejected.diagnostic.acceptedByStore["Magalu"] === 0 &&
+    yaraRejected.diagnostic.acceptedByStore["Mercado Livre"] === 0 &&
+    yaraRejected.diagnostic.acceptedByStore["Amazon"] === 0,
+  yaraRejected,
+);
+
+// Com a consulta reformulada, páginas de produto do Yara exato entram,
+// uma por loja.
+const yaraAccepted = selectOffers(
+  yara,
+  [
+    {
+      title: "Perfume Lattafa Yara Eau de Parfum 100ml - Magalu",
+      url: "https://www.magazineluiza.com.br/perfume-lattafa-yara-eau-de-parfum-100ml/p/234567890/pf/perf/",
+      snippet: "R$ 239,90 no Pix",
+    },
+    {
+      title: "Perfume Lattafa Yara 100ml Original",
+      url: "https://produto.mercadolivre.com.br/MLB-234567890-perfume-lattafa-yara-_JM",
+      snippet: "R$ 219,99",
+    },
+    {
+      title: "Lattafa Yara Perfume Feminino 100ml",
+      url: "https://www.amazon.com.br/Lattafa-Yara-Perfume/dp/B0YARA1234",
+      snippet: "Por R$ 249,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "yara: páginas de produto do perfume exato aceitas, 1 por loja",
+  yaraAccepted.offers.length === 3 &&
+    yaraAccepted.offers.every((o) => o.verified && o.price !== null),
+  yaraAccepted.offers,
+);
+
+// Formato das consultas: nome e marca entre aspas, termos de
+// produto/preço, nome da loja na consulta por loja.
+const yaraQueries = offerSearchQueries(yara);
+check(
+  "consultas: geral com aspas e as 3 lojas; por loja com nome da loja e domínio",
+  yaraQueries.length === 4 &&
+    yaraQueries[0]!.query ===
+      '"Yara" "Lattafa" perfume produto preço comprar Magalu Mercado Livre Amazon' &&
+    yaraQueries[0]!.domains.length === 3 &&
+    yaraQueries[1]!.query === '"Yara" "Lattafa" perfume produto preço comprar Magalu' &&
+    yaraQueries[1]!.domains.join() === "magazineluiza.com.br" &&
+    yaraQueries[2]!.query.endsWith("Mercado Livre") &&
+    yaraQueries[2]!.domains.join() === "mercadolivre.com.br" &&
+    yaraQueries[3]!.query.endsWith("Amazon") &&
+    yaraQueries[3]!.domains.join() === "amazon.com.br",
+  yaraQueries,
+);
+
 // 1) Caminho feliz: Tavily responde com produtos e preços.
 const offers = await action("checkOffers", { perfumeId: perfume.id });
 check("checkOffers via Tavily retorna verified=true", offers.result?.verified === true, offers);
 check("4 buscas Tavily (1 geral + 1 por loja)", tavilyCalls.length === 4, tavilyCalls.length);
 check("Brave não foi chamada (Tavily tem prioridade)", braveCalls === 0, braveCalls);
 check(
-  "requisição Tavily: Bearer + search_depth basic + include_domains",
+  "requisição Tavily: Bearer + basic + max_results 10 + include_domains",
   tavilyCalls.every(
     (c) =>
       c.headers.authorization === "Bearer tvly-chave-de-teste" &&
       c.body.search_depth === "basic" &&
+      c.body.max_results === 10 &&
       Array.isArray(c.body.include_domains) &&
       c.body.include_domains.length >= 1,
   ),
   tavilyCalls[0],
+);
+check(
+  "consultas no mock: aspas em nome/marca e nome da loja por consulta",
+  tavilyCalls[0]!.body.query ===
+    '"Lily" "O Boticário" perfume produto preço comprar Magalu Mercado Livre Amazon' &&
+    tavilyCalls[1]!.body.query === '"Lily" "O Boticário" perfume produto preço comprar Magalu' &&
+    tavilyCalls[2]!.body.query.endsWith("comprar Mercado Livre") &&
+    tavilyCalls[3]!.body.query.endsWith("comprar Amazon"),
+  tavilyCalls.map((c) => c.body.query),
 );
 const byStore = new Map<string, any>((offers.result?.offers ?? []).map((o: any) => [o.store, o]));
 check("3 ofertas verificadas (uma por loja)", byStore.size === 3, offers.result?.offers);
