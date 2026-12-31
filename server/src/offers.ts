@@ -327,11 +327,143 @@ function cleanText(text: string): string {
 }
 
 // Preço só quando o trecho mostra um valor claro em reais; sem chute.
-function priceFromSnippet(text: string): number | null {
-  const match = text.match(/R\$\s?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)/);
-  if (!match?.[1]) return null;
-  const value = Number(match[1].replace(/\./g, "").replace(",", "."));
-  return Number.isFinite(value) && value > 0 ? value : null;
+// Preço errado é pior que nenhum preço (relato real, 31/12/2026: o site
+// mostrou R$ 84,90 num produto de R$ 129,90 — a regex antiga pegava o
+// PRIMEIRO "R$" do título+trecho, que pode ser parcela, preço no Pix,
+// frasco menor, frete ou valor de outro produto citado no trecho).
+//
+// Regra conservadora, por candidato "R$ ..." classificado pelo contexto:
+// - Ignora parcela ("3x de R$...", "em até 3x de R$...", "R$.../mês"),
+//   frete/entrega, valor de desconto/cupom/cashback, "a partir de R$..."
+//   (preço inicial, pode ser da menor variante) e preço colado em
+//   refil/miniatura/decant/amostra ou em volume menor que outro volume
+//   citado no texto (ex.: título 100ml, trecho "30ml por R$ 84,90").
+// - "de R$ 129,90 por R$ 84,90": o "de" é preço antigo e sai; vale o
+//   "por". Mas se o trecho também traz o preço cheio (cartão/à vista/
+//   "em até Nx" depois do valor), o cheio vence o preço no Pix — a
+//   interface não rotula "no Pix", então exibir o Pix como se fosse o
+//   preço gera exatamente o relato acima. Pix sozinho no trecho, sem
+//   preço cheio para comparar, continua valendo (é o preço pagável).
+// - Sobrando um único valor distinto, ele é o preço. Sobrando vários
+//   valores distintos sem contexto que explique a diferença, devolve
+//   null: a oferta aparece sem preço e a conferência é na loja.
+interface PriceCandidate {
+  value: number;
+  pix: boolean;
+  old: boolean;
+  strong: boolean;
+  volumeMl: number | null;
+}
+
+// Minúsculas sem acento, preservando o comprimento (índices alinhados
+// com o texto original, para recortar o contexto de cada candidato).
+function foldText(text: string): string {
+  return [...text]
+    .map((char) => char.normalize("NFD")[0]?.toLowerCase() ?? char)
+    .join("");
+}
+
+export function priceFromSnippet(text: string): number | null {
+  const folded = foldText(text);
+  const volumes = [...folded.matchAll(/(\d+(?:[.,]\d+)?)\s*ml\b/g)].map((m) =>
+    Number(m[1]!.replace(",", ".")),
+  );
+  const maxVolume = volumes.length > 0 ? Math.max(...volumes) : null;
+
+  const candidates: PriceCandidate[] = [];
+  const pricePattern = /r\$\s?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d+(?:,\d{2})?)/g;
+  for (const match of folded.matchAll(pricePattern)) {
+    const value = Number(match[1]!.replace(/\./g, "").replace(",", "."));
+    // Abaixo de R$ 10 não é preço de perfume: é frete, cupom ou troco
+    // que escapou da classificação de contexto.
+    if (!Number.isFinite(value) || value < 10) continue;
+    const start = match.index;
+    const end = start + match[0].length;
+    // Contexto recortado no preço vizinho: o "no Pix" do valor anterior
+    // não pode contaminar este, nem o "3x de" do próximo.
+    let before = folded.slice(Math.max(0, start - 56), start);
+    const prevPrice = before.lastIndexOf("r$");
+    if (prevPrice >= 0) before = before.slice(prevPrice + 2);
+    let after = folded.slice(end, end + 56);
+    const nextPrice = after.indexOf("r$");
+    if (nextPrice >= 0) after = after.slice(0, nextPrice);
+
+    const installment =
+      /(?:em\s+ate\s+|ate\s+|em\s+)?\d{1,2}\s*x\s*(?:de\s*)?$/.test(before) ||
+      /(?:parcela|parcelado|mensalidade)[^0-9]{0,16}$/.test(before) ||
+      /^\s*(?:\/\s*mes|por\s+mes|ao\s+mes|mensais)\b/.test(after);
+    const freight =
+      /(?:frete|entrega)[^a-z0-9]{0,14}(?:de\s*)?$/.test(before) ||
+      /^\s*(?:de\s+)?(?:frete|entrega)\b/.test(after);
+    const discountAmount =
+      /(?:desconto|cupom|cashback|economize|ganhe|bonus)[^0-9]{0,20}$/.test(before) ||
+      /^\s*(?:de\s+)?(?:desconto|cashback|bonus|off)\b/.test(after);
+    const startingPrice = /a\s+partir\s+de\s*$/.test(before);
+    const smallVariant = /\b(?:refil|miniatura|decant|amostra)\b/.test(`${before} ${after}`);
+    if (installment || freight || discountAmount || startingPrice || smallVariant) continue;
+
+    // Volume colado neste preço (antes ou depois, o mais próximo:
+    // "30ml R$ 84,90 | 100ml R$ 129,90" associa cada preço ao seu
+    // volume, não ao do vizinho).
+    let volumeMl: number | null = null;
+    let volumeDistance = Infinity;
+    for (const volumeMatch of before.matchAll(/(\d+(?:[.,]\d+)?)\s*ml\b/g)) {
+      const distance = before.length - (volumeMatch.index + volumeMatch[0].length);
+      if (distance < volumeDistance) {
+        volumeDistance = distance;
+        volumeMl = Number(volumeMatch[1]!.replace(",", "."));
+      }
+    }
+    for (const volumeMatch of after.matchAll(/(\d+(?:[.,]\d+)?)\s*ml\b/g)) {
+      const distance = volumeMatch.index;
+      if (distance < volumeDistance) {
+        volumeDistance = distance;
+        volumeMl = Number(volumeMatch[1]!.replace(",", "."));
+      }
+    }
+    // Preço do frasco menor quando o texto cita um volume maior: não é
+    // o preço do produto da ficha.
+    if (volumeMl !== null && maxVolume !== null && volumeMl < maxVolume) continue;
+
+    const pix =
+      /\b(?:no|via|pelo)\s+pix\b/.test(after.slice(0, 36)) ||
+      /\bpix\b[^a-z0-9]{0,14}(?:por\s+|de\s+|:)?$/.test(before);
+    const old =
+      /(?:^|[\s(])(?:de|era|antes|preco\s+antigo)\s*:?\s*$/.test(before) &&
+      !/(?:em\s+ate|ate|em)\s+\d{1,2}\s*x\s*de\s*$/.test(before);
+    const strong =
+      /\bpor\s+(?:apenas\s+)?$/.test(before) ||
+      /\b(?:agora|pague|apenas)\s*:?\s*$/.test(before) ||
+      /\b(?:no|pelo|via)\s+cartao\b/.test(after.slice(0, 36)) ||
+      /\bcartao\b[^a-z0-9]{0,14}(?:por\s+|de\s+|:)?$/.test(before) ||
+      /^\s*em\s+ate\s+\d{1,2}\s*x\b/.test(after) ||
+      /\ba\s+vista\b/.test(`${before.slice(-24)} ${after.slice(0, 24)}`);
+    candidates.push({ value, pix, old, strong, volumeMl });
+  }
+  if (candidates.length === 0) return null;
+
+  // Preço antigo ("de/era/antes") sai quando há um preço atual menor
+  // para comparar; sozinho, ele não prova preço nenhum.
+  const current = candidates.filter((c) => !c.old);
+  const pool = current.length > 0 ? current : [];
+  if (pool.length === 0) return null;
+
+  const distinct = [...new Set(pool.map((c) => c.value))];
+  if (distinct.length === 1) return distinct[0]!;
+
+  // Pix + preço cheio no mesmo trecho: vale o cheio (sem rótulo na
+  // interface, o Pix exibido sozinho parece preço errado).
+  const nonPix = [...new Set(pool.filter((c) => !c.pix).map((c) => c.value))];
+  if (pool.some((c) => c.pix) && nonPix.length === 1) return nonPix[0]!;
+
+  // Um único valor com contexto forte ("por", "agora", cartão, à vista)
+  // e o resto explicado como Pix/antigo: vale o forte. Valor distinto
+  // sem explicação (outro produto no trecho?) torna tudo ambíguo.
+  const strongValues = [...new Set(pool.filter((c) => c.strong && !c.pix).map((c) => c.value))];
+  const unexplained = pool.filter((c) => !c.strong && !c.pix);
+  if (strongValues.length === 1 && unexplained.length === 0) return strongValues[0]!;
+
+  return null;
 }
 
 interface SearchResult {
