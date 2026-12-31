@@ -63,18 +63,37 @@ const homeHtml = await home.text();
 check("GET / serve o cliente buildado", home.status === 200 && homeHtml.includes("perfu.me"), home.status);
 const spa = await fetch(`${base}/qualquer/rota`);
 check("fallback SPA serve index.html", spa.status === 200 && (await spa.text()).includes("perfu.me"));
-// Foto do frasco: o bundle precisa pedir a folha de sprite em
-// ./assets/folha-... (sem a pasta, a URL cai na raiz, o fallback SPA
-// devolve HTML e a caixa da foto fica em branco) e o servidor precisa
-// entregar o JPEG nesse caminho.
-const bundlePath = homeHtml.match(/src="(\.\/assets\/[^"]+\.js)"/)?.[1];
-const bundle = bundlePath ? await (await fetch(`${base}/${bundlePath.slice(2)}`)).text() : "";
-const sheetPath = bundle.match(/\.\/assets\/folha-\d+-[a-z0-9]+\.jpg/)?.[0];
-const sheet = sheetPath ? await fetch(`${base}/${sheetPath.slice(2)}`) : null;
+// URL própria por perfume: abrir /perfume/<slug> direto serve o HTML
+// do app (a ficha é montada no cliente a partir do slug), e /healthz
+// e /api continuam intocados (conferidos neste mesmo teste).
+const perfumePage = await fetch(`${base}/perfume/natura-homem-essence`);
+const perfumeHtml = await perfumePage.text();
 check(
-  "folha de sprite referenciada em ./assets/ e servida como JPEG",
+  "GET /perfume/<slug> serve o HTML do app",
+  perfumePage.status === 200 && perfumeHtml.includes("perfu.me"),
+  perfumePage.status,
+);
+const healthAfter = await fetch(`${base}/healthz`);
+check("GET /healthz continua ok após a rota do perfume", healthAfter.status === 200 && (await healthAfter.json()).ok === true);
+// Foto do frasco: o bundle precisa pedir a folha de sprite em
+// /assets/folha-... com caminho ABSOLUTO. Sem a pasta, o fallback SPA
+// devolve HTML e a caixa da foto fica em branco; com caminho relativo
+// (./assets/...), na ficha /perfume/<slug> o navegador pediria
+// /perfume/assets/... e quebraria do mesmo jeito. O HTML servido na
+// rota do perfume também precisa referenciar bundle/CSS absolutos.
+const bundlePath = homeHtml.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
+const bundle = bundlePath ? await (await fetch(`${base}${bundlePath}`)).text() : "";
+const sheetPath = bundle.match(/\/assets\/folha-\d+-[a-z0-9]+\.jpg/)?.[0];
+const sheet = sheetPath ? await fetch(`${base}${sheetPath}`) : null;
+check(
+  "folha de sprite referenciada em /assets/ absoluto e servida como JPEG",
   !!sheetPath && sheet?.status === 200 && (sheet.headers.get("content-type") ?? "").includes("image"),
   { bundlePath, sheetPath, status: sheet?.status, type: sheet?.headers.get("content-type") },
+);
+check(
+  "HTML da ficha referencia bundle absoluto (não ./assets)",
+  perfumeHtml.includes('src="/assets/') && !perfumeHtml.includes('src="./assets/'),
+  perfumeHtml.match(/<script[^>]*>/)?.[0],
 );
 
 // conta: criar, duplicar, login errado, login certo, me
