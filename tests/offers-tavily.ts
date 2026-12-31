@@ -18,6 +18,7 @@ import {
   selectOffers,
 } from "../server/src/offers";
 import { mergeCheckedOffers } from "../client/src/offers-display";
+import { brl } from "../client/src/format";
 
 // Tavily é o provedor principal: mesmo com a Brave configurada, quem
 // deve ser chamada é a Tavily. A chave vem com aspas e espaços, como às
@@ -491,6 +492,98 @@ check(
   no5.offers,
 );
 
+// Caso real Homem Essence (31/12/2026): nome certo, produto errado — o
+// Mercado Livre casou com o shower gel da linha a R$ 31,90. Outro
+// produto da linha nunca é oferta do perfume; o parfum continua aceito.
+const homemEssence = { id: "natura-homem-essence", name: "Homem Essence", brand: "Natura" };
+const essenceWrongProduct = selectOffers(
+  homemEssence,
+  [
+    {
+      title: "Natura Homem Essence Showergel Cabelo Barba Rosto Corpo 100g",
+      url: "https://produto.mercadolivre.com.br/MLB-987654321-natura-homem-essence-showergel-_JM",
+      snippet: "R$ 31,90",
+    },
+    {
+      title: "Sabonete Natura Homem Essence 90g",
+      url: "https://www.magazineluiza.com.br/sabonete-natura-homem-essence/p/222222222/pf/perf/",
+      snippet: "R$ 19,90",
+    },
+    {
+      title: "Perfume Natura Homem Essence Deo Parfum 100ml",
+      url: "https://www.amazon.com.br/Natura-Homem-Essence-Parfum/dp/B0ESSENCE1",
+      snippet: "R$ 129,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "produto errado: shower gel e sabonete do Homem Essence rejeitados, parfum aceito",
+  essenceWrongProduct.offers.length === 1 &&
+    essenceWrongProduct.offers[0]?.store === "Amazon" &&
+    essenceWrongProduct.offers[0]?.price === 129.9,
+  essenceWrongProduct.offers,
+);
+// "Desodorante colônia" é perfume no Brasil e fica; aerossol e
+// desodorante sem colônia/perfume saem. Kit com outro item sai; kit
+// ambíguo sozinho fica (embalagem do frasco só).
+const malbecClassic = { id: "o-boticario-malbec", name: "Malbec", brand: "O Boticário" };
+const malbecProductTypes = selectOffers(
+  malbecClassic,
+  [
+    {
+      title: "Malbec Desodorante Aerossol Antitranspirante 75g O Boticário",
+      url: "https://produto.mercadolivre.com.br/MLB-111222333-malbec-desodorante-aerossol-_JM",
+      snippet: "R$ 39,90",
+    },
+    {
+      title: "Kit Perfume Malbec 100ml + Sabonete O Boticário",
+      url: "https://www.magazineluiza.com.br/kit-malbec-sabonete/p/333333333/pf/perf/",
+      snippet: "R$ 199,90",
+    },
+    {
+      title: "Malbec Desodorante Colônia 100ml Perfume Masculino O Boticário",
+      url: "https://www.amazon.com.br/Malbec-Desodorante-Colonia/dp/B0MALBEC01",
+      snippet: "R$ 101,04",
+    },
+  ],
+  new Date(),
+);
+check(
+  "produto errado: aerossol e kit com sabonete rejeitados, desodorante colônia aceito",
+  malbecProductTypes.offers.length === 1 &&
+    malbecProductTypes.offers[0]?.store === "Amazon" &&
+    malbecProductTypes.offers[0]?.price === 101.04,
+  malbecProductTypes.offers,
+);
+const malbecAmbiguousKit = selectOffers(
+  malbecClassic,
+  [
+    {
+      title: "Kit Perfume Malbec O Boticário 100ml",
+      url: "https://www.amazon.com.br/Kit-Malbec/dp/B0MALBEC02",
+      snippet: "R$ 149,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "kit ambíguo sozinho continua aceito (sem outro item no título)",
+  malbecAmbiguousKit.offers.length === 1,
+  malbecAmbiguousKit.offers,
+);
+// Formatação: oferta sempre com duas casas (R$ 31,90, nunca R$ 31,9);
+// faixa de referência inteira segue sem centavos.
+check(
+  "formatação de preço: oferta com centavos, referência inteira sem",
+  brl(31.9, true) === "R$ 31,90" &&
+    brl(100, true) === "R$ 100,00" &&
+    brl(101.04, true) === "R$ 101,04" &&
+    brl(190) === "R$ 190" &&
+    brl(31.9) === "R$ 31,90",
+  [brl(31.9, true), brl(100, true), brl(190)],
+);
+
 // Caso real Lattafa Yara: a Tavily devolveu 16 resultados únicos e 0
 // aceitos — listagem, buscas da Amazon, review de outro perfume e página
 // de parceiro de outro perfume da marca. Todos continuam rejeitados, e
@@ -605,7 +698,7 @@ for (const [name, snippet, expected] of priceCases) {
 }
 // E na seleção: oferta com trecho ambíguo entra sem preço, não com chute.
 const ambiguousPrice = selectOffers(
-  malbec,
+  malbecClassic,
   [
     {
       title: "Perfume Malbec O Boticário 100ml",
