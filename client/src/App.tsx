@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { mergeCheckedOffers, type CheckOffersResult } from "./offers-display";
+import { brl } from "./format";
 import { CATS, PERFUMES, SPRITE_COLS, SPRITE_ROWS, type Category, type Perfume } from "./catalog";
 
 type Stats = ApiResponse<typeof api, "perfumeStats">["stats"][number];
@@ -53,9 +54,6 @@ function PerfumePhoto({
 
 function norm(s: string): string {
   return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-}
-function brl(v: number): string {
-  return "R$ " + v.toLocaleString("pt-BR", { maximumFractionDigits: v % 1 ? 2 : 0 });
 }
 function priceLabel(p: Perfume): string {
   return `${brl(p.priceMin)} a ${brl(p.priceMax)}`;
@@ -1426,7 +1424,7 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
 function OfferLink({ perfume: p, offer }: { perfume: Perfume; offer: Offer }) {
   return (
     <div className="mt-2">
-      {offer.price != null && <p className="text-xl font-bold">{brl(offer.price)}</p>}
+      {offer.price != null && <p className="text-xl font-bold">{brl(offer.price, true)}</p>}
       <p className="mt-1 line-clamp-2 text-sm" style={{ color: "var(--dim)" }}>{offer.title}</p>
       <a
         href={offer.url}
