@@ -1351,7 +1351,7 @@ function Stores({ perfume: p, data, onChanged }: { perfume: Perfume; data: Detai
       )}
       {check.data && !check.data.verified && (
         <p role="status" className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
-          Sem verificação automática por aqui: use os links de busca das lojas abaixo para conferir preço e disponibilidade.
+          Não foi possível verificar as lojas agora: use os links de busca abaixo para conferir preço e disponibilidade.
         </p>
       )}
 
