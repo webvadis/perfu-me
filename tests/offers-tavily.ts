@@ -10,7 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { createFetchHandler } from "../server/src/app";
 import { migrate, type Db } from "../server/src/db";
 import { CATALOG_LITE } from "../server/src/catalog-lite";
-import { offersKeyDiagnostic, sanitizeApiKey } from "../server/src/offers";
+import { offersKeyDiagnostic, sanitizeApiKey, selectOffers } from "../server/src/offers";
 
 // Tavily é o provedor principal: mesmo com a Brave configurada, quem
 // deve ser chamada é a Tavily. A chave vem com aspas e espaços, como às
@@ -46,7 +46,7 @@ function check(name: string, condition: boolean, extra?: unknown) {
 const realFetch = globalThis.fetch;
 let tavilyCalls: { headers: Record<string, string>; body: any }[] = [];
 let braveCalls = 0;
-let tavilyMode: "ok" | "unauthorized" | "network" = "ok";
+let tavilyMode: "ok" | "unauthorized" | "network" | "empty" = "ok";
 
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
@@ -70,33 +70,62 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   }
   const domains: string[] = body.include_domains ?? [];
   const results: any[] = [];
+  if (tavilyMode === "empty") {
+    // Busca funcionou, mas só vieram listagens/buscas das lojas: nada
+    // pode virar oferta, e o diagnóstico deve registrar os rejeitados.
+    if (domains.includes("magazineluiza.com.br")) {
+      results.push({
+        title: "Perfume Malbec Magnetic O Boticário - Magalu",
+        url: "https://www.magazineluiza.com.br/busca/perfume-malbec-magnetic/?from=submit",
+        content: "R$ 199,90",
+        score: 0.9,
+      });
+    }
+    if (domains.includes("mercadolivre.com.br")) {
+      results.push({
+        title: "Perfume Malbec Magnetic",
+        url: "https://lista.mercadolivre.com.br/perfume-malbec-magnetic",
+        content: "R$ 189,99",
+        score: 0.85,
+      });
+    }
+    if (domains.includes("amazon.com.br")) {
+      results.push({
+        title: "Amazon.com.br: perfume malbec magnetic",
+        url: "https://www.amazon.com.br/s?k=perfume+malbec+magnetic",
+        content: "R$ 209,90",
+        score: 0.8,
+      });
+    }
+    return Response.json({ query: body.query, results });
+  }
   if (domains.includes("amazon.com.br")) {
     results.push({
-      title: "Perfume Teste 100ml",
-      url: "https://www.amazon.com.br/Perfume-Teste/dp/B012345678",
-      content: "Perfume Teste 100ml por R$ 199,90 em até 3x sem juros.",
+      title: "Perfume Lily O Boticário 75ml",
+      url: "https://www.amazon.com.br/Perfume-Lily-Boticario/dp/B012345678",
+      content: "Perfume Lily O Boticário 75ml por R$ 199,90 em até 3x sem juros.",
       score: 0.9,
     });
   }
   if (domains.includes("magazineluiza.com.br")) {
     results.push({
-      title: "Perfume Teste 100ml - Magalu",
-      url: "https://www.magazineluiza.com.br/perfume-teste/p/123456789/pf/perf/",
+      title: "Perfume Lily O Boticário 75ml - Magalu",
+      url: "https://www.magazineluiza.com.br/perfume-lily-o-boticario/p/123456789/pf/perf/",
       content: "R$ 219,00 no Pix.",
       score: 0.8,
     });
     // Página que não é de produto: deve ser filtrada.
     results.push({
       title: "Busca no Magalu",
-      url: "https://www.magazineluiza.com.br/busca/perfume-teste/",
+      url: "https://www.magazineluiza.com.br/busca/perfume-lily/",
       content: "R$ 1,00",
       score: 0.7,
     });
   }
   if (domains.includes("mercadolivre.com.br")) {
     results.push({
-      title: "Perfume Teste 100ml - Mercado Livre",
-      url: "https://produto.mercadolivre.com.br/MLB-123456789-perfume-teste-_JM",
+      title: "Perfume Lily O Boticário 75ml - Mercado Livre",
+      url: "https://produto.mercadolivre.com.br/MLB-123456789-perfume-lily-boticario-_JM",
       content: "R$ 189,99",
       score: 0.85,
     });
@@ -130,6 +159,142 @@ check(
     diagnostic.includes(`comprimento ${"tvly-chave-de-teste".length}`) &&
     !diagnostic.includes("chave-de-teste"),
   diagnostic,
+);
+
+// 0) Seleção pura com URLs realistas e variadas (sem rede/banco):
+// produto clássico, página relevante sem padrão clássico, listagens e
+// resultado sem relação com o perfume.
+const malbec = { id: "o-boticario-malbec", name: "Malbec", brand: "O Boticário" };
+const varied = selectOffers(
+  malbec,
+  [
+    // Magalu: página relevante sem /p/ (fallback) com preço.
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-malbec-o-boticario-100ml/",
+      snippet: "R$ 179,90 no Pix",
+    },
+    // Magalu: listagem relevante — rejeitada mesmo com preço.
+    {
+      title: "Perfume Malbec O Boticário em promoção",
+      url: "https://www.magazineluiza.com.br/busca/perfume-malbec/",
+      snippet: "R$ 99,90",
+    },
+    // Mercado Livre: página relevante com preço aparece antes, mas a URL
+    // de produto clássica (sem preço) deve vencer na mesma loja.
+    {
+      title: "Perfume Malbec Boticário Original Lacrado",
+      url: "https://www.mercadolivre.com.br/perfume-malbec-boticario-original-lacrado",
+      snippet: "R$ 169,99",
+    },
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://produto.mercadolivre.com.br/MLB-987654321-perfume-malbec-boticario-_JM",
+      snippet: "Frete grátis",
+    },
+    // Amazon: /dp/ de outro perfume — rejeitado por irrelevância.
+    {
+      title: "Perfume Kaiak Natura Masculino 100ml",
+      url: "https://www.amazon.com.br/Perfume-Kaiak-Natura/dp/B0KAIK1234",
+      snippet: "R$ 129,90",
+    },
+    // Amazon: página relevante sem /dp/ (fallback) com preço.
+    {
+      title: "Malbec O Boticário Perfume Masculino 100ml",
+      url: "https://www.amazon.com.br/malbec-boticario-perfume-masculino-100ml",
+      snippet: "R$ 189,90",
+    },
+    // Outra loja/domínio: nunca aceita.
+    {
+      title: "Perfume Malbec O Boticário",
+      url: "https://www.belezanaweb.com.br/perfume-malbec-boticario",
+      snippet: "R$ 159,90",
+    },
+    // Busca/listagem genéricas das lojas: rejeitadas.
+    {
+      title: "Amazon.com.br: perfume malbec",
+      url: "https://www.amazon.com.br/s?k=perfume+malbec",
+      snippet: "R$ 1,00",
+    },
+    {
+      title: "Perfume Malbec",
+      url: "https://lista.mercadolivre.com.br/perfume-malbec",
+      snippet: "R$ 1,00",
+    },
+  ],
+  new Date(),
+);
+const variedByStore = new Map(varied.offers.map((o) => [o.store, o]));
+check(
+  "seleção variada: 1 oferta por loja, fallback relevante aceito",
+  varied.offers.length === 3 &&
+    variedByStore.get("Magalu")?.price === 179.9 &&
+    variedByStore.get("Amazon")?.price === 189.9,
+  varied.offers,
+);
+check(
+  "seleção variada: URL de produto vence página com preço na mesma loja",
+  variedByStore.get("Mercado Livre")?.url.includes("MLB-987654321") === true &&
+    variedByStore.get("Mercado Livre")?.price === null,
+  variedByStore.get("Mercado Livre"),
+);
+check(
+  "diagnóstico da seleção: total, aceitos por loja e rejeitados sem query",
+  varied.diagnostic.totalResults === 9 &&
+    varied.diagnostic.acceptedByStore["Magalu"] === 1 &&
+    varied.diagnostic.acceptedByStore["Mercado Livre"] === 2 &&
+    varied.diagnostic.acceptedByStore["Amazon"] === 1 &&
+    varied.diagnostic.rejectedSample.some((s) => s.includes("lista.mercadolivre.com.br")) &&
+    varied.diagnostic.rejectedSample.every((s) => !s.includes("?")),
+  varied.diagnostic,
+);
+
+// Entre produtos da mesma loja, quem tem preço no trecho vence.
+const pricePreference = selectOffers(
+  malbec,
+  [
+    {
+      title: "Perfume Malbec O Boticário",
+      url: "https://www.magazineluiza.com.br/perfume-malbec/p/111111111/pf/perf/",
+      snippet: "Frete grátis",
+    },
+    {
+      title: "Perfume Malbec O Boticário 100ml",
+      url: "https://www.magazineluiza.com.br/produto/perfume-malbec-boticario-100ml/222222222",
+      snippet: "R$ 174,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "seleção: /produto/ aceito e preço no trecho vence entre produtos",
+  pricePreference.offers.length === 1 && pricePreference.offers[0]?.price === 174.9,
+  pricePreference.offers,
+);
+
+// Só listagens/outro domínio: zero ofertas, com amostra de rejeitados.
+const emptySelection = selectOffers(
+  malbec,
+  [
+    {
+      title: "Perfume Malbec O Boticário",
+      url: "https://www.magazineluiza.com.br/busca/perfume-malbec/?from=submit",
+      snippet: "R$ 179,90",
+    },
+    {
+      title: "Perfume Malbec O Boticário",
+      url: "https://www.epocacosmeticos.com.br/perfume-malbec/p",
+      snippet: "R$ 179,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "seleção vazia: listagem e outro domínio rejeitados, amostra sem query",
+  emptySelection.offers.length === 0 &&
+    emptySelection.diagnostic.rejectedSample.length === 2 &&
+    emptySelection.diagnostic.rejectedSample.every((s) => !s.includes("?")),
+  emptySelection,
 );
 
 // 1) Caminho feliz: Tavily responde com produtos e preços.
@@ -241,6 +406,54 @@ check(
     errorLogs.every((line) => !line.includes("chave-de-teste")),
   errorLogs,
 );
+
+// 4) Busca funcionou mas só vieram listagens: verified=true com zero
+// ofertas, verificação registrada, detalhe com links de busca e data, e
+// log de diagnóstico com rejeitados (sem query, sem chave).
+tavilyMode = "empty";
+tavilyCalls = [];
+const infoLogs: string[] = [];
+const realConsoleLog = console.log;
+console.log = (...args: unknown[]) => infoLogs.push(args.map(String).join(" "));
+let emptyCheck: Awaited<ReturnType<typeof action>>;
+try {
+  emptyCheck = await action("checkOffers", { perfumeId: CATALOG_LITE[3]!.id });
+} finally {
+  console.log = realConsoleLog;
+}
+check(
+  "busca vazia: verified=true, zero ofertas, 4 buscas consumidas",
+  emptyCheck.result?.verified === true &&
+    emptyCheck.result?.offers?.length === 0 &&
+    tavilyCalls.length === 4,
+  emptyCheck,
+);
+check(
+  "busca vazia: log de diagnóstico com aceitos por loja e rejeitados sem query/chave",
+  infoLogs.some(
+    (line) =>
+      line.includes("ofertas: verificação via tavily") &&
+      line.includes("0 oferta(s)") &&
+      line.includes("Rejeitados (amostra):") &&
+      line.includes("lista.mercadolivre.com.br") &&
+      !line.includes("?") &&
+      !line.includes("chave-de-teste"),
+  ),
+  infoLogs,
+);
+const emptyDetail = await action("perfumeDetail", { perfumeId: CATALOG_LITE[3]!.id });
+check(
+  "busca vazia: detalhe mantém data da verificação e links não verificados",
+  emptyDetail.result?.offersCheckedAt !== null &&
+    emptyDetail.result?.offers?.length === 3 &&
+    emptyDetail.result.offers.every((o: any) => o.verified === false && o.price === null),
+  emptyDetail.result,
+);
+const emptyStored = await db.query<{ n: number }>(
+  "SELECT count(*)::int AS n FROM offer_checks WHERE perfume_id = $1",
+  [CATALOG_LITE[3]!.id],
+);
+check("busca vazia: verificação registrada no banco", emptyStored[0]?.n === 1, emptyStored);
 
 server.stop(true);
 console.log(`\n${passed} verificações aprovadas (Tavily mockada, sem rede externa).`);
