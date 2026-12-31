@@ -328,6 +328,82 @@ check(
   emptySelection,
 );
 
+// Relevância apertada (bug real): buscando o Natura Kaiak clássico, o
+// Magalu devolveu "Perfume Essencial Tradicional - Natura 100ml" — outro
+// perfume da mesma marca, sem preço — e ele foi aceito pela regra antiga
+// (marca + "perfume"). Agora é obrigatório token distintivo do nome.
+const kaiakLite = { id: "natura-kaiak", name: "Kaiak", brand: "Natura" };
+const kaiakRelevance = selectOffers(
+  kaiakLite,
+  [
+    // Magalu: outro perfume da Natura, produto clássico, sem preço —
+    // rejeitado mesmo sendo a única candidata "de produto" da loja...
+    {
+      title: "Perfume Essencial Tradicional - Natura 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-essencial-tradicional-natura-100ml/p/555555555/pf/perf/",
+      snippet: "Frete grátis",
+    },
+    // ...e a variante com o nome (Kaiak Urbe) é aceita no lugar.
+    {
+      title: "Perfume Kaiak Urbe Natura Masculino 100ml - Magalu",
+      url: "https://www.magazineluiza.com.br/perfume-kaiak-urbe-natura/p/666666666/pf/perf/",
+      snippet: "R$ 119,90 no Pix",
+    },
+    // Mercado Livre: só marca + "perfume", sem o nome — rejeitado.
+    {
+      title: "Perfume Natura Masculino Original 100ml",
+      url: "https://produto.mercadolivre.com.br/MLB-111222333-perfume-natura-masculino-_JM",
+      snippet: "R$ 99,90",
+    },
+    // Amazon: o Kaiak clássico, com acento/caixa variando — aceito.
+    {
+      title: "KAIAK Natura Colônia Masculina 100ml",
+      url: "https://www.amazon.com.br/Kaiak-Natura/dp/B0KAIK1234",
+      snippet: "R$ 139,90",
+    },
+  ],
+  new Date(),
+);
+const kaiakByStore = new Map(kaiakRelevance.offers.map((o) => [o.store, o]));
+check(
+  "relevância: Essencial Tradicional (mesma marca) rejeitado, Kaiak Urbe aceito",
+  kaiakByStore.get("Magalu")?.title.includes("Kaiak Urbe") === true &&
+    kaiakByStore.get("Magalu")?.price === 119.9 &&
+    kaiakRelevance.diagnostic.acceptedByStore["Magalu"] === 1,
+  kaiakRelevance,
+);
+check(
+  "relevância: marca + perfume sem o nome não vira oferta; Kaiak clássico aceito",
+  kaiakRelevance.offers.length === 2 &&
+    !kaiakByStore.has("Mercado Livre") &&
+    kaiakByStore.get("Amazon")?.price === 139.9,
+  kaiakRelevance.offers,
+);
+
+// Fallback de nome genérico: "Pour Homme" não tem token distintivo, então
+// exige todos os tokens do nome + a marca; outro Versace não entra.
+const pourHomme = selectOffers(
+  { id: "versace-pour-homme", name: "Pour Homme", brand: "Versace" },
+  [
+    {
+      title: "Perfume Versace Eros Masculino 100ml",
+      url: "https://www.magazineluiza.com.br/perfume-versace-eros/p/777777777/pf/perf/",
+      snippet: "R$ 399,90",
+    },
+    {
+      title: "Perfume Versace Pour Homme 100ml - Magalu",
+      url: "https://www.magazineluiza.com.br/perfume-versace-pour-homme/p/888888888/pf/perf/",
+      snippet: "R$ 379,90",
+    },
+  ],
+  new Date(),
+);
+check(
+  "relevância fallback: nome genérico exige nome completo + marca",
+  pourHomme.offers.length === 1 && pourHomme.offers[0]?.price === 379.9,
+  pourHomme.offers,
+);
+
 // 1) Caminho feliz: Tavily responde com produtos e preços.
 const offers = await action("checkOffers", { perfumeId: perfume.id });
 check("checkOffers via Tavily retorna verified=true", offers.result?.verified === true, offers);
