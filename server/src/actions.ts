@@ -286,8 +286,8 @@ export const Actions = {
       offers: z.array(offerOut),
       offersCheckedAt: z.string().nullable(),
       // false quando a verificação automática não está configurada no
-      // servidor (sem BRAVE_SEARCH_API_KEY): as "ofertas" são só links de
-      // busca nas lojas, sem preço conferido.
+      // servidor (sem TAVILY_API_KEY nem BRAVE_SEARCH_API_KEY): as
+      // "ofertas" são só links de busca nas lojas, sem preço conferido.
       offersVerified: z.boolean(),
     }),
     async handler({ db }, args) {
@@ -477,8 +477,20 @@ export const Actions = {
           verified: true,
         };
       }
-      const offers = await checkOffersFor(db, perfume);
-      return { offers, checkedAt: new Date().toISOString(), cached: false, verified: true };
+      try {
+        const offers = await checkOffersFor(db, perfume);
+        return { offers, checkedAt: new Date().toISOString(), cached: false, verified: true };
+      } catch {
+        // API de busca indisponível (chave inválida, limite, rede): cai
+        // para os links de busca não verificados, sem gravar oferta falsa
+        // e sem quebrar a aba.
+        return {
+          offers: searchLinksFor(perfume),
+          checkedAt: new Date().toISOString(),
+          cached: false,
+          verified: false,
+        };
+      }
     },
   }),
 
@@ -499,7 +511,7 @@ export const Actions = {
         throw new ActionError("A atualização em lote de ofertas exige o segredo do agendador (CRON_SECRET).", 401);
       }
       if (!offersConfigured()) {
-        throw new ActionError("BRAVE_SEARCH_API_KEY não configurada: não há como verificar ofertas em lote.", 503);
+        throw new ActionError("Nenhuma chave de busca configurada (TAVILY_API_KEY ou BRAVE_SEARCH_API_KEY): não há como verificar ofertas em lote.", 503);
       }
       const checks = await ctx.db.query<{ perfume_id: string; checked_at: Date | string }>(
         "SELECT perfume_id, checked_at FROM offer_checks",

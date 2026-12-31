@@ -3,7 +3,8 @@
 // Variáveis de ambiente:
 //   DATABASE_URL          (obrigatória) Postgres — ex.: Supabase.
 //   PORT                  porta HTTP (o Render injeta; padrão local 3000).
-//   BRAVE_SEARCH_API_KEY  (opcional) verificação real de ofertas.
+//   TAVILY_API_KEY        (opcional) verificação real de ofertas (principal).
+//   BRAVE_SEARCH_API_KEY  (opcional) verificação de ofertas (alternativa).
 //   CRON_SECRET           (opcional) segredo da atualização em lote.
 
 import { join } from "node:path";
@@ -35,6 +36,6 @@ const server = Bun.serve({
 });
 
 console.log(`[perfu.me] ouvindo em http://0.0.0.0:${server.port}`);
-if (!process.env.BRAVE_SEARCH_API_KEY?.trim()) {
-  console.log("[perfu.me] BRAVE_SEARCH_API_KEY ausente: aba Onde comprar mostra links de busca não verificados.");
+if (!process.env.TAVILY_API_KEY?.trim() && !process.env.BRAVE_SEARCH_API_KEY?.trim()) {
+  console.log("[perfu.me] Sem TAVILY_API_KEY/BRAVE_SEARCH_API_KEY: aba Onde comprar mostra links de busca não verificados.");
 }
