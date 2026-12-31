@@ -10,10 +10,12 @@ import { PGlite } from "@electric-sql/pglite";
 import { createFetchHandler } from "../server/src/app";
 import { migrate, type Db } from "../server/src/db";
 import { CATALOG_LITE } from "../server/src/catalog-lite";
+import { offersKeyDiagnostic, sanitizeApiKey } from "../server/src/offers";
 
 // Tavily é o provedor principal: mesmo com a Brave configurada, quem
-// deve ser chamada é a Tavily.
-process.env.TAVILY_API_KEY = "tvly-chave-de-teste";
+// deve ser chamada é a Tavily. A chave vem com aspas e espaços, como às
+// vezes acontece ao colar no painel de hospedagem: a leitura deve limpar.
+process.env.TAVILY_API_KEY = '  "tvly-chave-de-teste"  ';
 process.env.BRAVE_SEARCH_API_KEY = "brave-chave-de-teste";
 process.env.CRON_SECRET = "segredo-de-teste";
 
@@ -44,7 +46,7 @@ function check(name: string, condition: boolean, extra?: unknown) {
 const realFetch = globalThis.fetch;
 let tavilyCalls: { headers: Record<string, string>; body: any }[] = [];
 let braveCalls = 0;
-let tavilyMode: "ok" | "unauthorized" = "ok";
+let tavilyMode: "ok" | "unauthorized" | "network" = "ok";
 
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url ?? input);
@@ -60,6 +62,11 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   tavilyCalls.push({ headers, body });
   if (tavilyMode === "unauthorized") {
     return Response.json({ detail: { error: "Invalid API key" } }, { status: 401 });
+  }
+  if (tavilyMode === "network") {
+    const cause = new Error("getaddrinfo ENOTFOUND api.tavily.com") as Error & { code: string };
+    cause.code = "ENOTFOUND";
+    throw new TypeError("fetch failed", { cause });
   }
   const domains: string[] = body.include_domains ?? [];
   const results: any[] = [];
@@ -109,6 +116,21 @@ async function action(name: string, args: unknown, headers: Record<string, strin
 
 const perfume = CATALOG_LITE[0]!;
 const other = CATALOG_LITE[1]!;
+const third = CATALOG_LITE[2]!;
+
+check(
+  "sanitizeApiKey remove aspas e espaços da chave colada",
+  sanitizeApiKey('  "tvly-abc def"\n') === "tvly-abcdef" && sanitizeApiKey(undefined) === "",
+);
+const diagnostic = offersKeyDiagnostic();
+check(
+  "diagnóstico de subida: formato e comprimento, sem o valor da chave",
+  diagnostic.includes("tavily") &&
+    diagnostic.includes("começa com tvly-: sim") &&
+    diagnostic.includes(`comprimento ${"tvly-chave-de-teste".length}`) &&
+    !diagnostic.includes("chave-de-teste"),
+  diagnostic,
+);
 
 // 1) Caminho feliz: Tavily responde com produtos e preços.
 const offers = await action("checkOffers", { perfumeId: perfume.id });
@@ -155,10 +177,28 @@ const stored = await db.query<{ n: number }>(
 );
 check("ofertas gravadas no banco", stored[0]?.n === 3, stored);
 
-// 2) Erro 401 da Tavily: cai para links não verificados, sem gravar nada.
+// 2) Erro 401 da Tavily: cai para links não verificados, sem gravar nada,
+// e o log de diagnóstico mostra status + amostra do erro, sem a chave.
 tavilyMode = "unauthorized";
 tavilyCalls = [];
-const fallback = await action("checkOffers", { perfumeId: other.id });
+const errorLogs: string[] = [];
+const realConsoleError = console.error;
+console.error = (...args: unknown[]) => errorLogs.push(args.map(String).join(" "));
+let fallback: Awaited<ReturnType<typeof action>>;
+try {
+  fallback = await action("checkOffers", { perfumeId: other.id });
+} finally {
+  console.error = realConsoleError;
+}
+check(
+  "401 da Tavily: log com provedor, status, amostra e resumo, sem a chave",
+  errorLogs.length === 5 &&
+    errorLogs.every((line) => line.includes("tavily") && !line.includes("chave-de-teste")) &&
+    errorLogs[0]!.includes("HTTP 401") &&
+    errorLogs[0]!.includes("Invalid API key") &&
+    errorLogs[4]!.includes("todas as 4 buscas"),
+  errorLogs,
+);
 check("401 da Tavily: checkOffers cai para verified=false", fallback.result?.verified === false, fallback);
 check(
   "401 da Tavily: 3 links de busca sem preço",
@@ -176,6 +216,31 @@ const checksOther = await db.query<{ n: number }>(
 );
 check("401 da Tavily: nenhuma oferta falsa gravada", storedOther[0]?.n === 0, storedOther);
 check("401 da Tavily: nenhuma verificação registrada", checksOther[0]?.n === 0, checksOther);
+
+// 3) Erro de rede (DNS): mesmo fallback, log com nome/mensagem/causa.
+tavilyMode = "network";
+tavilyCalls = [];
+errorLogs.length = 0;
+console.error = (...args: unknown[]) => errorLogs.push(args.map(String).join(" "));
+let networkFallback: Awaited<ReturnType<typeof action>>;
+try {
+  networkFallback = await action("checkOffers", { perfumeId: third.id });
+} finally {
+  console.error = realConsoleError;
+}
+check(
+  "erro de rede: checkOffers cai para verified=false",
+  networkFallback.result?.verified === false,
+  networkFallback,
+);
+check(
+  "erro de rede: log com nome, mensagem e causa ENOTFOUND, sem a chave",
+  errorLogs.length === 5 &&
+    errorLogs[0]!.includes("TypeError: fetch failed") &&
+    errorLogs[0]!.includes("ENOTFOUND") &&
+    errorLogs.every((line) => !line.includes("chave-de-teste")),
+  errorLogs,
+);
 
 server.stop(true);
 console.log(`\n${passed} verificações aprovadas (Tavily mockada, sem rede externa).`);
